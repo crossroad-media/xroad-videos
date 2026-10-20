@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.11.2
+ * Version:           2.11.3
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.11.2' );
+	define( 'XRV_VERSION', '2.11.3' );
 }
 
 /* =================================================================================================
@@ -2121,7 +2121,7 @@ function xrv_inline_css() {
 .xrv-grid--cols{display:grid;gap:30px 24px;grid-template-columns:repeat(var(--xrv-cols,3),minmax(0,1fr))}
 .xrv-grid--cols .xrv-card{display:block;width:auto;margin:0;break-inside:auto}
 @media (max-width:880px){.xrv-grid--cols{grid-template-columns:repeat(2,minmax(0,1fr))}}
-@media (max-width:560px){.xrv-grid--cols{grid-template-columns:1fr}}
+@media (max-width:560px){.xrv-grid--cols{grid-template-columns:minmax(0,1fr)}}
 /* Featured carousel */
 .xrv-carousel{position:relative;padding:0 8px}
 .xrv-caro-viewport{overflow:hidden}

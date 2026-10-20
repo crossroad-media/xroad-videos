@@ -208,6 +208,12 @@ Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag r
 
 ## Changelog
 
+### 2.11.3
+
+Front-end CSS only. Phones get grid cards that fit their column; wider screens see no change.
+
+- **Grid cards no longer overflow on phones.** At 560px and below the aligned grid drops to one column, but that column was `1fr`, which can't shrink below the card's widest content. On a 375px screen each card rendered about 20px wider than the grid and ran past its edge. The phone column is now `minmax(0,1fr)`, like the desktop and tablet columns, so cards fit the container. Sites that added their own CSS for this can remove it.
+
 ### 2.11.2
 
 Front-end routing and WP-CLI fixes. Sites whose old video plugin did not use XRV's exact URL base see no front-end change.
