@@ -108,7 +108,7 @@ Booleans accept `true` / `false` (also `1` / `0`, `yes` / `no`, `on` / `off`).
 
 | Attribute | Default | What it does |
 |---|---|---|
-| `consent_notice` | `off` | `geo` = **Global** (opt-in prompt for EU/UK/EEA/CH; one-click + facade elsewhere, including US / CCPA), `strict` = **Strict GDPR** (opt-in prompt for everyone), `off` = **Facade only** (no prompt). See [Privacy, consent & GDPR](#privacy-consent--gdpr). Watch pages and `[xroad-video]` embeds follow the site setting. |
+| `consent_notice` | `off` | `geo` = **Global** (opt-in prompt for EU/UK/EEA/CH; one-click + facade elsewhere, including US / CCPA), `cmp` = **Follow the cookie banner** (CookieYes; Global when no banner is found), `strict` = **Strict GDPR** (opt-in prompt for everyone), `off` = **Facade only** (no prompt). See [Privacy, consent & GDPR](#privacy-consent--gdpr). Watch pages and `[xroad-video]` embeds follow the site setting. |
 | `consent_text` | built-in | Body text of the consent prompt. |
 | `consent_button` | `Load video` | Accept-button label. |
 | `consent_decline` | `No thanks` | Decline-button label. |
@@ -180,6 +180,7 @@ On top of that baseline, the **Consent mode** (Settings → Videos → Settings,
 | Mode | `consent_notice` | What the visitor gets | Pre-click contact with the host |
 |---|---|---|---|
 | **Global** *(recommended)* | `geo` | EU/UK/EEA/CH visitors get the opt-in "Load video" prompt; everyone else (including US / CCPA) plays in one click | **none** (with Warm-up on hover turned on: none for prompted visitors, a hover connection for others) |
+| **Follow the cookie banner** | `cmp` | one click when the visitor has granted every category in `consent_categories` (default `functional`) in the site's CookieYes banner; the opt-in prompt, with a link back to the banner's settings, when they declined or have not answered. No banner on the page: same as Global | **none** (with Warm-up on hover turned on: a hover connection only after consent) |
 | **Strict GDPR** | `strict` | opt-in prompt for **every** visitor, worldwide | **none** for anyone |
 | **Facade only** | `off` | no prompt or notice | **none** (with Warm-up on hover turned on: a hover connection, no data or cookies) |
 
@@ -207,6 +208,15 @@ On play, the plugin pushes to `window.dataLayer`:
 Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag reading those data-layer variables. Because the facade never refreshes the page, it avoids the attribution corruption that page-refresh consent workarounds cause.
 
 ## Changelog
+
+### 2.12.0
+
+Front-end and Settings. A new consent mode; the other three modes are unchanged.
+
+- **Follow the cookie banner.** Consent mode `cmp` uses the visitor's choice in the site's CookieYes banner instead of their region. When every category in the new **Banner categories** setting (`consent_categories`, default `functional`) is granted, a video plays in one click anywhere; when the visitor declined or has not answered, they get the "Load video" prompt, now with a **Cookie settings** link that reopens the banner. Before, Global mode prompted EU visitors who had already accepted and played in one click for US visitors who had declined.
+- **Read at each click.** XRV reads `getCkyConsent()`, or the `cookieyes-consent` cookie before the banner script is ready, so a choice changed in the banner applies to the next click with no reload. Nothing is written to the banner or to browser storage.
+- **No banner, no change.** On a page without CookieYes the mode behaves exactly like Global (region endpoint, same prompt rules). With a banner present, the region call and its sessionStorage flag are skipped.
+- Still no request to any video host before a click, in every mode and every consent state. The page HTML is the same for every visitor, so page caches are unaffected.
 
 ### 2.11.3
 

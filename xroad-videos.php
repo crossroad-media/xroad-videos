@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.11.3
+ * Version:           2.12.0
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.11.3' );
+	define( 'XRV_VERSION', '2.12.0' );
 }
 
 /* =================================================================================================
@@ -965,7 +965,8 @@ function xrv_display_opts( $a ) {
 		'lb_details'      => xrv_att_on( $g( 'lightbox_details' ) ),
 		'lb_desc'         => xrv_att_enum( $g( 'lightbox_desc' ), array( 'collapsed', 'full' ), 'collapsed' ),
 		'lb_page_link'    => xrv_att_on( $g( 'lightbox_page_link' ) ),
-		'consent'         => xrv_att_enum( $g( 'consent_notice' ), array( 'off', 'strict', 'geo' ), 'off' ),
+		'consent'         => xrv_att_enum( $g( 'consent_notice' ), array( 'off', 'strict', 'geo', 'cmp' ), 'off' ),
+		'consent_cats'    => xrv_consent_cats( $g( 'consent_categories' ) ),
 		'consent_text'    => (string) $g( 'consent_text' ),
 		'consent_btn'     => (string) $g( 'consent_button' ),
 		'consent_decline' => (string) $g( 'consent_decline' ),
@@ -1009,7 +1010,11 @@ function xrv_root_attrs( $o, $classes = array(), $data = array() ) {
 		'data-i18n-page'       => __( 'Open video page', 'xroad-videos' ),
 		'data-i18n-close'      => __( 'Close video', 'xroad-videos' ),
 	), (array) $data );
-	if ( 'geo' === $o['consent'] ) {
+	if ( 'cmp' === $o['consent'] ) {
+		$attrs['data-consent-cats'] = $o['consent_cats'];
+		$attrs['data-i18n-cmp']     = __( 'Cookie settings', 'xroad-videos' );
+	}
+	if ( 'geo' === $o['consent'] || 'cmp' === $o['consent'] ) { // cmp uses the region answer only when no banner is found
 		$attrs['data-region-url'] = rest_url( 'xrv/v1/region' );
 	}
 	$out = ' class="' . esc_attr( implode( ' ', $cls ) ) . '"';
@@ -1180,7 +1185,8 @@ function xrv_render( $atts = array() ) {
 		'load_more' => $s['load_more'],   // how many more cards each "Load more" click reveals
 		'subscribe_url'   => $s['subscribe_url'],   // YouTube channel URL; when set, a "Subscribe" button shows under the grid
 		'subscribe_label' => $s['subscribe_label'],
-		'consent_notice'  => $s['consent_notice'],  // off | strict | geo  — informed-consent UI at the facade
+		'consent_notice'  => $s['consent_notice'],  // off | strict | geo | cmp — informed-consent UI at the facade
+		'consent_categories' => $s['consent_categories'], // cmp: banner categories that unlock one-click play
 		'consent_text'    => $s['consent_text'],
 		'consent_button'  => $s['consent_button'],
 		'consent_decline' => $s['consent_decline'], // label for the decline/dismiss control on the prompt
@@ -2081,6 +2087,7 @@ function xrv_inline_css() {
 .xrv-consent-x{position:absolute;top:7px;right:10px;background:transparent;border:0;color:rgba(255,255,255,.7);font-size:22px;line-height:1;cursor:pointer;padding:2px 7px;border-radius:3px}
 .xrv-consent-x:hover{color:#fff}
 .xrv-consent-link{color:#cfe9e0;font-size:12px}
+.xrv-consent-cmp{background:transparent;border:0;padding:0;font-family:inherit;text-decoration:underline;cursor:pointer}
 .xrv-title{font-size:var(--xrv-title-size,16px) !important;font-weight:var(--xrv-title-weight,700);color:var(--xrv-title-color,var(--xrv-primary,#013C60)) !important;margin:0 0 6px !important;line-height:1.2 !important}
 .xrv-title-link{color:inherit !important;text-decoration:none !important}
 .xrv-title-link:hover,.xrv-title-link:focus{text-decoration:underline !important}
@@ -2376,7 +2383,7 @@ function xrv_inline_js() {
 		var lbLink = ROOT.getAttribute('data-lb-link') === '1';                           // 2.11.0: "Open video page"
 		var i18n = { more: ROOT.getAttribute('data-i18n-more'), less: ROOT.getAttribute('data-i18n-less'), page: ROOT.getAttribute('data-i18n-page'), close: ROOT.getAttribute('data-i18n-close') };
 
-		// ---- Informed-consent notice (consent_notice = off | strict | geo) ----
+		// ---- Informed-consent notice (consent_notice = off | strict | geo | cmp) ----
 		// The facade still makes ZERO third-party requests until a click. This only governs whether an
 		// informed notice precedes that click, and (for geo) whether it shows based on the visitor's region.
 		var consentMode = ROOT.getAttribute('data-consent') || 'off';
@@ -2384,12 +2391,32 @@ function xrv_inline_js() {
 		var consentBtnLabel = ROOT.getAttribute('data-consent-btn') || 'Load video';
 		var consentDeclineLabel = ROOT.getAttribute('data-consent-decline') || 'No thanks';
 		var privacyUrl = ROOT.getAttribute('data-privacy') || '';
+		// 2.12.0 cmp mode: follow the site's cookie banner (CookieYes). Read at click time, so a choice changed
+		// in the banner applies to the next click with no reload. Every listed category must be granted.
+		var consentCats = (ROOT.getAttribute('data-consent-cats') || 'functional').split(',').filter(function(c){ return /^[a-z0-9_-]+$/.test(c); });
+		// true = granted, false = declined or not answered yet, null = no banner on this page.
+		function cmpConsent(){
+			try {
+				if(typeof window.getCkyConsent === 'function'){
+					var cky = window.getCkyConsent();
+					if(cky && cky.categories){ return consentCats.every(function(c){ return cky.categories[c] === true; }); }
+				}
+			} catch(e){}
+			var m = document.cookie.match(/(?:^|;\s*)cookieyes-consent=([^;]*)/); // readable before the banner script is ready
+			if(m){
+				var v = decodeURIComponent(m[1]);
+				return consentCats.every(function(c){ return new RegExp('(?:^|,)' + c + ':yes(?:,|$)').test(v); });
+			}
+			if(document.querySelector('script#cookieyes, script[src*="cdn-cookieyes.com"]')) return false; // banner present, no answer yet
+			return null;
+		}
 		function consentRequiredNow(){
 			if(consentMode === 'off') return false;
 			if(consentMode === 'strict') return true;
+			if(consentMode === 'cmp'){ var granted = cmpConsent(); if(granted !== null) return !granted; } // no banner: Global below
 			return ROOT.dataset.consentRequired !== '0'; // geo: unknown/'1' => required (fail-safe)
 		}
-		if(consentMode === 'geo'){
+		if(consentMode === 'geo' || (consentMode === 'cmp' && cmpConsent() === null)){ // with a banner, no region call and no storage
 			var rurl = ROOT.getAttribute('data-region-url'), cached = null;
 			try { cached = sessionStorage.getItem('xrvConsentRequired'); } catch(e){}
 			if(cached !== null){ ROOT.dataset.consentRequired = cached; }
@@ -2416,6 +2443,10 @@ function xrv_inline_js() {
 			actions.appendChild(go); actions.appendChild(no);
 			ov.appendChild(x); ov.appendChild(msg); ov.appendChild(actions);
 			if(privacyUrl){ var a = document.createElement('a'); a.className = 'xrv-consent-link'; a.href = privacyUrl; a.target = '_blank'; a.rel = 'noopener'; a.textContent = 'Privacy policy'; ov.appendChild(a); }
+			if(consentMode === 'cmp' && typeof window.revisitCkyConsent === 'function'){ // reopen the banner's own settings
+				var cs = document.createElement('button'); cs.type = 'button'; cs.className = 'xrv-consent-link xrv-consent-cmp'; cs.textContent = ROOT.getAttribute('data-i18n-cmp') || 'Cookie settings';
+				ov.appendChild(cs);
+			}
 			frame.appendChild(ov);
 		}
 
@@ -2447,6 +2478,8 @@ function xrv_inline_js() {
 			// Decline: the × or "No thanks" closes the prompt and loads NOTHING (refusing must be as easy as accepting).
 			var no = e.target && e.target.closest ? e.target.closest('.xrv-consent-decline, .xrv-consent-x') : null;
 			if(no){ var nc = no.closest('.xrv-card'); if(nc){ closeOverlay(nc); } return; }
+			var cms = e.target && e.target.closest ? e.target.closest('.xrv-consent-cmp') : null;
+			if(cms){ var cc = cms.closest('.xrv-card'); if(cc){ closeOverlay(cc); } try { window.revisitCkyConsent(); } catch(err){} return; }
 			var go = e.target && e.target.closest ? e.target.closest('.xrv-consent-go') : null;
 			if(go){
 				var gc = go.closest('.xrv-card'); if(!gc) return;
@@ -4099,6 +4132,7 @@ function xrv_register_import_page() {
 function xrv_settings_defaults() {
 	return array(
 		'consent_notice'  => 'off',
+		'consent_categories' => 'functional', // 2.12.0, cmp mode: banner categories that must ALL be granted for one-click play
 		'consent_text'    => 'This video is hosted by YouTube. Playing it may set cookies on your device.',
 		'consent_button'  => 'Load video',
 		'consent_decline' => 'No thanks',
@@ -4150,6 +4184,15 @@ function xrv_setting_enum( $in, $key, $allowed, $default ) {
 	$v = strtolower( xrv_setting_str( $in, $key, $default ) );
 	return in_array( $v, $allowed, true ) ? $v : $default;
 }
+/* 2.12.0: a cookie-banner category list ("functional, analytics") as "functional,analytics". Names are
+ * reduced to a-z 0-9 _ - (the front end builds a pattern from them); empty falls back to "functional". */
+function xrv_consent_cats( $v ) {
+	$v    = is_scalar( $v ) ? strtolower( (string) $v ) : '';
+	$cats = array_unique( array_filter( array_map( function ( $c ) {
+		return preg_replace( '/[^a-z0-9_-]/', '', $c );
+	}, preg_split( '/[\s,]+/', $v ) ) ) );
+	return $cats ? implode( ',', $cats ) : 'functional';
+}
 /* Boolean switch values: '', '0', 'false', 'no', 'off' (any case) and false are off; anything else is on. */
 function xrv_is_off( $v ) {
 	if ( is_bool( $v ) ) { return ! $v; }
@@ -4161,7 +4204,8 @@ function xrv_setting_bool( $in, $key, $default ) {
 }
 function xrv_sanitize_settings( $in ) {
 	$d = xrv_settings_defaults(); $in = is_array( $in ) ? $in : array(); $out = array();
-	$out['consent_notice']  = xrv_setting_enum( $in, 'consent_notice', array( 'off', 'strict', 'geo' ), $d['consent_notice'] );
+	$out['consent_notice']  = xrv_setting_enum( $in, 'consent_notice', array( 'off', 'strict', 'geo', 'cmp' ), $d['consent_notice'] );
+	$out['consent_categories'] = xrv_consent_cats( xrv_setting_str( $in, 'consent_categories', $d['consent_categories'] ) );
 	$out['consent_text']    = sanitize_text_field( xrv_setting_str( $in, 'consent_text', $d['consent_text'] ) );
 	$out['consent_button']  = sanitize_text_field( xrv_setting_str( $in, 'consent_button', $d['consent_button'] ) );
 	$out['consent_decline'] = sanitize_text_field( xrv_setting_str( $in, 'consent_decline', $d['consent_decline'] ) );
@@ -4834,7 +4878,7 @@ function xrv_render_settings_page() {
 						</script>
 					</td>
 				</tr>
-				<?php if ( 'geo' === $s['consent_notice'] ) : // region diagnostic is only relevant in Global mode ?>
+				<?php if ( 'geo' === $s['consent_notice'] || 'cmp' === $s['consent_notice'] ) : // region diagnostic: Global, and the no-banner fallback of cmp ?>
 				<tr>
 					<th scope="row">Geo source</th>
 					<td>
@@ -4863,6 +4907,7 @@ function xrv_render_settings_page() {
 					<td>
 						<select id="xrv-consent" name="xrv_settings[consent_notice]">
 							<option value="geo"    <?php selected( $s['consent_notice'], 'geo' ); ?>>Global (respects regional privacy laws including GDPR and CCPA) - recommended</option>
+							<option value="cmp"    <?php selected( $s['consent_notice'], 'cmp' ); ?>>Follow the cookie banner (CookieYes), or Global if no banner is found</option>
 							<option value="strict" <?php selected( $s['consent_notice'], 'strict' ); ?>>Strict GDPR (opt-in prompt for every visitor)</option>
 							<option value="off"    <?php selected( $s['consent_notice'], 'off' ); ?>>Facade only (no prompt)</option>
 						</select>
@@ -4873,6 +4918,7 @@ function xrv_render_settings_page() {
 							<summary>How the modes differ (GDPR / CCPA)</summary>
 						<ul class="description" style="max-width:760px;list-style:disc;margin-left:1.4em">
 							<li><?php echo wp_kses_post( __( '<strong>Global</strong> (recommended): adapts to the visitor\'s region. Visitors in the EU, UK, EEA, or Switzerland get a dismissible opt-in "Load video" prompt before anything loads (GDPR / ePrivacy), and their browser makes <strong>zero</strong> contact with any Google domain until they accept (<em>Warm-up on hover</em> is suppressed for them even when it is on). Everyone else, including US / California visitors, plays in one click; because the facade shares no data with YouTube until that click, this meets the US notice-and-opt-out model (CCPA / CPRA) without adding friction. Region is detected from an edge country header (see <strong>Geo source</strong> above).', 'xroad-videos' ) ); ?></li>
+							<li><?php echo wp_kses_post( __( '<strong>Follow the cookie banner</strong>: uses the visitor\'s choice in the site\'s CookieYes banner, wherever they are. If every category in <em>Banner categories</em> is granted, the video plays in one click; if the visitor declined or has not answered yet, they get the "Load video" prompt, with a link back to the banner\'s settings. The choice is read at each click, so changing it in the banner applies at once. On pages with no CookieYes banner it behaves exactly like Global.', 'xroad-videos' ) ); ?></li>
 							<li><strong>Strict GDPR</strong>: the dismissible opt-in prompt and zero-contact guarantee for <strong>every</strong> visitor worldwide, regardless of region. The most defensible posture; slightly slower first play.</li>
 							<li><?php echo wp_kses_post( __( '<strong>Facade only</strong>: no prompt or notice. The click-to-load facade still applies (no YouTube contact until a click, or until a hover if <em>Warm-up on hover</em> is on), but the plugin adds no consent layer. Use only where you handle consent elsewhere or do not serve regulated regions.', 'xroad-videos' ) ); ?></li>
 						</ul>
@@ -4881,6 +4927,19 @@ function xrv_render_settings_page() {
 							<em>Informational only, not legal advice. Cookies and tags from your analytics, ads, and consent manager are governed by those tools, not this plugin.</em>
 						</p>
 						</details>
+					</td>
+				</tr>
+				<tr>
+					<th scope="row"><label for="xrv-ccats"><?php esc_html_e( 'Banner categories', 'xroad-videos' ); ?></label></th>
+					<td>
+						<input type="text" id="xrv-ccats" name="xrv_settings[consent_categories]" value="<?php echo esc_attr( $s['consent_categories'] ); ?>" class="regular-text">
+						<?php
+						$cky_on = function_exists( 'is_plugin_active' ) && is_plugin_active( 'cookie-law-info/cookie-law-info.php' );
+						echo $cky_on
+							? ' <span style="color:#007a53;font-weight:600">&#10003; ' . esc_html__( 'CookieYes plugin active', 'xroad-videos' ) . '</span>'
+							: ' <span class="description">' . esc_html__( 'CookieYes plugin not found (a CookieYes script added another way also works)', 'xroad-videos' ) . '</span>';
+						?>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'Used by "Follow the cookie banner". The CookieYes categories a visitor must ALL accept before a video plays in one click, separated by commas. Match how the CookieYes account classifies YouTube (CookieYes > Cookie Manager), for example functional.', 'xroad-videos' ); ?></p>
 					</td>
 				</tr>
 				<tr>
