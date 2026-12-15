@@ -209,6 +209,14 @@ Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag r
 
 ## Changelog
 
+### 2.12.1
+
+WP-CLI. Run logs can stay out of the web root for every command.
+
+- **`wp xrv export --log=<path>`.** Export now takes `--log` like import, apply, handover and collection set. Before, it rejected the flag ("unknown --log parameter") and always wrote to `wp-content/xrv-runs/`.
+- **`wp xrv rollback --log=<path>`.** Rollback takes `--log` too. Without it, the rollback's log now goes in the same folder as the log it undoes, instead of always `wp-content/xrv-runs/`.
+- Why it matters: `wp-content/xrv-runs/` carries a deny-all `.htaccess`, which Nginx ignores. On an Nginx host a log there can be fetched by anyone who knows its name, so keep logs outside the web root with `--log`.
+
 ### 2.12.0
 
 Front-end and Settings. A new consent mode; the other three modes are unchanged.

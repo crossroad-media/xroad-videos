@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.12.0
+ * Version:           2.12.1
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.12.0' );
+	define( 'XRV_VERSION', '2.12.1' );
 }
 
 /* =================================================================================================
@@ -8274,6 +8274,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * [--dry-run]
 		 * : Print what would be deleted or restored; write nothing but a run log marked dry_run.
 		 *
+		 * [--log=<path>]
+		 * : Run-log file or directory for the rollback's own log. Default: the folder of the log being rolled back.
+		 *
 		 * ## EXAMPLES
 		 *
 		 *     wp xrv rollback wp-content/xrv-runs/xrv-import-20261001-120000-0123456789abcdef.json --dry-run --user=admin
@@ -8303,7 +8306,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( ! $dry ) {
 				xrv_cli_lock( $run_id, 'rollback' );
 			}
-			$rb = XRV_CLI_Log::start( 'rollback', 'rollback', array( $src->path ), $assoc, $dry, '', $run_id );
+			// 2.12.1: --log, else beside the log being undone (a run kept out of the web root stays out of it).
+			$rb_dir = isset( $assoc['log'] ) ? (string) $assoc['log'] : trailingslashit( dirname( $src->path ) );
+			$rb     = XRV_CLI_Log::start( 'rollback', 'rollback', array( $src->path ), $assoc, $dry, $rb_dir, $run_id );
 			$rb->data['of'] = array( 'run_id' => $src->data['run_id'], 'kind' => $kind, 'log' => $src->path );
 			$rb->save();
 			if ( 'apply' === $kind ) {
@@ -8456,6 +8461,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * [--dry-run]
 		 * : Print the counts; write no manifest.
 		 *
+		 * [--log=<path>]
+		 * : Run-log file or directory. Default: wp-content/xrv-runs/.
+		 *
 		 * ## EXAMPLES
 		 *
 		 *     wp xrv export --file=xrv-manifest.json --user=admin
@@ -8466,7 +8474,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$dry  = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'dry-run', false );
 			$file = (string) $assoc['file'];
 			$m    = xrv_cli_export_manifest();
-			$log  = XRV_CLI_Log::start( 'export', 'export', $args, $assoc, $dry );
+			$log  = XRV_CLI_Log::start( 'export', 'export', $args, $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '' );
 			$sum  = sprintf( '%d setting(s), permalinks single "%s" archive "%s", %d collection(s), %d video(s)', count( $m['settings'] ), $m['permalinks']['single'], $m['permalinks']['archive'], count( $m['collections'] ), count( $m['videos'] ) );
 			if ( ! $dry ) {
 				$json = wp_json_encode( xrv_cli_scrub( $m ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
