@@ -210,6 +210,12 @@ Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag r
 
 ## Changelog
 
+### 2.13.1
+
+Front end.
+
+- **YouTube starts on the first tap in Safari and on phones.** Safari (iPhone, iPad and Mac) and most phone browsers ignore `autoplay=1` on a player created after the click, so the visitor also had to tap YouTube's own play button. On those browsers XRV now creates the player with YouTube's player API, still on youtube-nocookie.com, and starts it as soon as it is ready. The API script (`www.youtube.com/iframe_api`) is fetched on the click, never before. If it cannot load within 4 seconds, for example because a cookie banner blocks youtube.com scripts, the plain embed is used as before. Chrome, Edge and Firefox on desktop are unchanged.
+
 ### 2.13.0
 
 Front end, the edit screen and WP-CLI.

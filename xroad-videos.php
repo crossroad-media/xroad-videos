@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.13.0
+ * Version:           2.13.1
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.13.0' );
+	define( 'XRV_VERSION', '2.13.1' );
 }
 
 /* =================================================================================================
@@ -2096,6 +2096,7 @@ function xrv_inline_css() {
 .xrv-facade:hover .xrv-play__bg{fill:var(--xrv-play-hover,var(--xrv-action,#007A53));fill-opacity:1}
 .xrv-dur{position:absolute;right:8px;bottom:8px;background:rgba(10,22,34,.85);color:#fff;font-size:12px;font-weight:600;line-height:1;padding:4px 6px;border-radius:3px;font-variant-numeric:tabular-nums}
 .xrv-iframe,.xrv-video{display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:var(--xrv-radius,6px)}
+.xrv-ytapi{position:relative;overflow:hidden;background:#000}.xrv-ytapi iframe,.xrv-ytapi>div{position:absolute;inset:0;width:100%;height:100%;border:0}
 .xrv-video{background:#000;object-fit:contain}
 .xrv-cap{padding:12px 2px 0}
 .xrv-consent-note{font-size:11.5px;color:var(--xrv-muted,#5a6573);line-height:1.4;margin:7px 0 0}
@@ -2389,7 +2390,45 @@ function xrv_inline_js() {
 				return 'https://www.youtube-nocookie.com/embed/' + id + '?autoplay=1&rel=0&modestbranding=1&playsinline=1' + (isShort ? '&loop=1&playlist=' + encodeURIComponent(id) : '');
 		}
 	}
-	// Build the element injected on click: a <video> for self-hosted files, an <iframe> for every host.
+	// 2.13.1: Safari (iPhone, iPad, Mac) and most phone browsers ignore autoplay=1 on an iframe created after the
+	// click, so the visitor had to tap YouTube's own play button as well. On those browsers the YouTube player
+	// API starts playback from onReady instead (the lite-youtube-embed approach). The API is fetched on the
+	// click, never before, and if it cannot load (offline, blocked) the plain embed is used as before.
+	function xrvNeedsYTApi(){
+		var n = window.navigator || {};
+		return /Apple/.test(n.vendor || '') || /Mobi|Android/.test(n.userAgent || '');
+	}
+	var xrvYTWaiting = null;
+	function xrvLoadYTApi(cb){
+		if(window.YT && window.YT.Player){ setTimeout(function(){ cb(true); }, 0); return; }
+		if(xrvYTWaiting){ xrvYTWaiting.push(cb); return; }
+		xrvYTWaiting = [cb];
+		var finished = false;
+		function finish(){
+			if(finished) return; finished = true;
+			var ok = !!(window.YT && window.YT.Player), q = xrvYTWaiting || [];
+			xrvYTWaiting = null;
+			for(var i = 0; i < q.length; i++){ try { q[i](ok); } catch(e){} }
+		}
+		var prev = window.onYouTubeIframeAPIReady;
+		window.onYouTubeIframeAPIReady = function(){ if(typeof prev === 'function'){ try { prev(); } catch(e){} } finish(); };
+		var s = document.createElement('script');
+		s.src = 'https://www.youtube.com/iframe_api'; s.async = true;
+		s.onerror = finish;
+		(document.head || document.documentElement).appendChild(s);
+		setTimeout(finish, 4000); // slow or blocked: fall back to the plain embed
+	}
+	function xrvIframe(provider, id, hash, title, isShort){
+		var iframe = document.createElement('iframe');
+		iframe.className = 'xrv-iframe';
+		iframe.setAttribute('allowfullscreen', '');
+		iframe.allow = 'accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture';
+		iframe.title = title || 'Video player';
+		iframe.src = xrvEmbedSrc(provider, id, hash, isShort);
+		return iframe;
+	}
+	// Build the element injected on click: a <video> for self-hosted files, an <iframe> for every host
+	// (inside a sized box when the YouTube API starts it).
 	function xrvEmbedNode(provider, id, hash, title, isShort){
 		if(provider === 'file'){
 			var v = document.createElement('video');
@@ -2399,13 +2438,26 @@ function xrv_inline_js() {
 			v.title = title || 'Video player';
 			return v;
 		}
-		var iframe = document.createElement('iframe');
-		iframe.className = 'xrv-iframe';
-		iframe.setAttribute('allowfullscreen', '');
-		iframe.allow = 'accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture';
-		iframe.title = title || 'Video player';
-		iframe.src = xrvEmbedSrc(provider, id, hash, isShort);
-		return iframe;
+		if((provider || 'youtube') === 'youtube' && xrvNeedsYTApi()){
+			var box = document.createElement('div');
+			box.className = 'xrv-iframe xrv-ytapi';
+			var slot = document.createElement('div');
+			box.appendChild(slot);
+			xrvLoadYTApi(function(ok){
+				if(!box.isConnected) return; // closed or swiped away before the API arrived
+				function plain(){ box.innerHTML = ''; box.appendChild(xrvIframe(provider, id, hash, title, isShort)); }
+				if(!ok){ plain(); return; }
+				var vars = { autoplay:1, playsinline:1, rel:0, modestbranding:1 };
+				if(isShort){ vars.loop = 1; vars.playlist = id; }
+				try {
+					new window.YT.Player(slot, { host:'https://www.youtube-nocookie.com', videoId:id, width:'100%', height:'100%', playerVars:vars,
+						events:{ onReady:function(ev){ try { ev.target.playVideo(); } catch(e){} } } });
+					var f = box.querySelector('iframe'); if(f){ f.title = title || 'Video player'; }
+				} catch(e){ plain(); }
+			});
+			return box;
+		}
+		return xrvIframe(provider, id, hash, title, isShort);
 	}
 
 	function initRoot(ROOT){
