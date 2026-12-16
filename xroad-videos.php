@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.12.1
+ * Version:           2.13.0
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.12.1' );
+	define( 'XRV_VERSION', '2.13.0' );
 }
 
 /* =================================================================================================
@@ -242,6 +242,7 @@ function xrv_register_meta() {
 		'_xrv_mobile_thumb_id' => 'integer', // optional: separate portrait/square poster shown on phones
 		'_xrv_transcript'    => 'string',  // full transcript -> VideoObject.transcript (rich results + AI citation)
 		'_xrv_chapters'      => 'string',  // "M:SS Label" per line -> hasPart Clip[] (key-moments rich result)
+		'_xrv_speakers'      => 'string',  // 2.13.0: speaker / panelist names, comma-separated; searchable, not shown
 	);
 	foreach ( $fields as $key => $type ) {
 		register_post_meta( 'xroad_video', $key, array(
@@ -641,8 +642,9 @@ function xrv_sideload_thumbnail( $post_id, $id, $provider = 'youtube', $candidat
 /* =================================================================================================
  * 3. THE SEARCH INDEX GENERATOR
  *    For each video we build one lowercase keyword string from the title, description, and every selected
- *    taxonomy term name AND slug, optionally expanded by a SYNONYM MAP. Written into data-search on the
- *    card; the front-end keyword search matches against it. Editors never hand-write a keyword blob —
+ *    taxonomy term name AND slug, optionally expanded by a SYNONYM MAP, plus the speakers field (2.13.0).
+ *    Written into data-search on the card; the front-end keyword search matches each typed word against
+ *    the START of a word in it (2.13.0; before, anywhere inside a word). Editors never hand-write a keyword blob —
  *    tagging a video builds its index automatically.
  * ================================================================================================= */
 
@@ -668,6 +670,7 @@ function xrv_build_search_index( $post_id, $term_map, $desc ) {
 	$parts   = array();
 	$parts[] = get_the_title( $post_id );
 	$parts[] = (string) $desc;
+	$parts[] = (string) get_post_meta( $post_id, '_xrv_speakers', true ); // 2.13.0: names the description may not carry
 
 	$synonyms = xrv_synonym_map();
 
@@ -684,9 +687,17 @@ function xrv_build_search_index( $post_id, $term_map, $desc ) {
 		}
 	}
 
-	$index = strtolower( implode( ' ', array_filter( $parts ) ) );
+	$index = implode( ' ', array_filter( $parts ) );
+	$index = function_exists( 'mb_strtolower' ) ? mb_strtolower( $index, 'UTF-8' ) : strtolower( $index ); // matches JS toLowerCase()
 	$index = preg_replace( '/\s+/', ' ', $index );
 	return trim( $index );
+}
+
+/** 2.13.0: normalise a speakers value to "Name, Name" (one line, no empties, no duplicates). */
+function xrv_clean_speakers( $v ) {
+	$v     = is_scalar( $v ) ? sanitize_text_field( (string) $v ) : '';
+	$names = array_unique( array_filter( array_map( 'trim', preg_split( '/[,;\n]+/', $v ) ) ) );
+	return implode( ', ', $names );
 }
 
 /* =================================================================================================
@@ -975,6 +986,7 @@ function xrv_display_opts( $a ) {
 		'hover'           => xrv_att_enum( $g( 'hover_style' ), array( 'zoom', 'dim', 'none' ), 'zoom' ),
 		'align'           => xrv_att_enum( $g( 'card_align' ), array( 'auto', 'left', 'center' ), 'auto' ),
 		'card_date'       => xrv_att_on( $g( 'card_date' ) ),
+		'title_play'      => xrv_att_on( $g( 'title_play' ) ),
 		'desc_chars'      => max( 0, (int) $g( 'desc_chars' ) ),
 		'show_duration'   => xrv_att_on( $g( 'show_duration' ) ),
 		'subscribe_icon'  => xrv_att_enum( $g( 'subscribe_icon' ), array( 'brand', 'mono' ), 'brand' ),
@@ -1198,6 +1210,7 @@ function xrv_render( $atts = array() ) {
 		'hover_style'        => $s['hover_style'],        // zoom | dim | none
 		'card_align'         => $s['card_align'],         // auto | left | center
 		'card_date'          => $s['card_date'],          // show the upload date on each card (1/0)
+		'title_play'         => $s['title_play'],         // 2.13.0: play button beside each card title (1/0)
 		'desc_chars'         => $s['desc_chars'],         // trim the visible card description to N characters (0 = no trim)
 		'show_duration'      => $s['show_duration'],      // duration badge on the poster (1/0)
 		'subscribe_icon'     => $s['subscribe_icon'],     // brand | mono
@@ -1505,6 +1518,7 @@ function xrv_render_carousel( $records, $cols, $card_meta = 'full', $opts = arra
 function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) {
 	$o = array_merge( array(
 		'card_date'  => false,
+		'title_play' => false,
 		'desc_chars' => 0,
 		'thumb_link' => 'none',
 		'desc_mode'  => 'plain',
@@ -1546,6 +1560,14 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 	$link_poster = ( 'watch' === $o['thumb_link'] && '' !== $dedicated );
 	/* translators: %s: the video title. */
 	$play_label  = sprintf( __( 'Play video: %s', 'xroad-videos' ), $title );
+	// 2.13.0: the title play button shows only at desktop widths (768px and up; hidden on phones, where the
+	// poster is the play target), so its wording says what a DESKTOP click does: a pop-up with "lightbox" or
+	// "lightbox-desktop", in place with "inline" or "lightbox-mobile".
+	$tp_popup = in_array( ( $o['playback'] ?? 'lightbox' ), array( 'lightbox', 'lightbox-desktop' ), true );
+	/* translators: %s: the video title. */
+	$title_play_label = $tp_popup ? sprintf( __( 'Play %s in a pop-up player', 'xroad-videos' ), $title ) : sprintf( __( 'Play %s', 'xroad-videos' ), $title );
+	// The tooltip spells it out for anyone unsure what the little icon does.
+	$title_play_tip   = $tp_popup ? __( 'Play this video in a pop-up window. You stay on this page.', 'xroad-videos' ) : __( 'Play this video here.', 'xroad-videos' );
 
 	ob_start();
 	?>
@@ -1584,7 +1606,9 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 			<?php echo $link_poster ? '</a>' : '</button>'; ?>
 		</div>
 		<figcaption class="xrv-cap">
-			<h3 class="xrv-title"><?php if ( $dedicated !== '' ) : ?><a class="xrv-title-link" href="<?php echo esc_url( $dedicated ); ?>"><?php echo xrv_esc_html( $title ); ?></a><?php else : echo xrv_esc_html( $title ); endif; ?></h3>
+			<h3 class="xrv-title"><?php if ( $dedicated !== '' ) : ?><a class="xrv-title-link" href="<?php echo esc_url( $dedicated ); ?>"><?php echo xrv_esc_html( $title ); ?></a><?php else : echo xrv_esc_html( $title ); endif; ?><?php
+				// 2.13.0: a play button beside the title; the title itself stays a crawlable link to the video page.
+				if ( ! empty( $o['title_play'] ) ) : ?> <button type="button" class="xrv-title-play<?php echo $tp_popup ? ' xrv-title-play--popup' : ''; ?>" aria-label="<?php echo xrv_esc_attr( $title_play_label ); ?>" data-tip="<?php echo xrv_esc_attr( $title_play_tip ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg></button><?php endif; ?></h3>
 			<?php if ( ! empty( $o['card_date'] ) && '' !== $ymd ) { echo xrv_card_date_html( $ymd ); } ?>
 			<?php if ( 'title' !== $meta && '' !== $desc_full ) : ?>
 				<?php if ( 'rich' === $o['desc_mode'] ) : ?><p class="xrv-desc xrv-desc--rich"><?php echo xrv_rich_desc_html( $desc_full ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped then wp_kses'd in the helper ?></p>
@@ -2091,6 +2115,21 @@ function xrv_inline_css() {
 .xrv-title{font-size:var(--xrv-title-size,16px) !important;font-weight:var(--xrv-title-weight,700);color:var(--xrv-title-color,var(--xrv-primary,#013C60)) !important;margin:0 0 6px !important;line-height:1.2 !important}
 .xrv-title-link{color:inherit !important;text-decoration:none !important}
 .xrv-title-link:hover,.xrv-title-link:focus{text-decoration:underline !important}
+/* 2.13.0: play button beside the title (title_play). Same colours as the poster's play icon. */
+.xrv .xrv-title-play{position:relative;display:inline-flex;align-items:center;justify-content:center;vertical-align:-.3em;width:1.5em;height:1.5em;min-width:24px;min-height:24px;margin:0 0 0 .25em;padding:0;border:0;border-radius:4px;background:transparent;color:var(--xrv-play,var(--xrv-primary,#013C60));cursor:pointer;line-height:1;box-shadow:none;transition:color .15s ease}
+.xrv .xrv-title-play svg{width:100%;height:100%;fill:currentColor}
+.xrv .xrv-title-play:not(.xrv-title-play--popup) svg{width:80%;height:80%}
+.xrv .xrv-title-play:hover,.xrv .xrv-title-play:focus-visible{color:var(--xrv-play-hover,var(--xrv-action,#007A53))}
+.xrv .xrv-title-play:focus-visible{outline:2px solid var(--xrv-accent,#019AB3);outline-offset:1px}
+/* Plain-language tooltip (data-tip), on hover and keyboard focus; the aria-label carries the same meaning
+   for screen readers. Anchored to the button's right edge so it opens over the card, not past it. */
+.xrv .xrv-title-play::after,.xrv .xrv-title-play::before{position:absolute;opacity:0;visibility:hidden;pointer-events:none;transition:opacity .12s ease,visibility 0s linear .12s;z-index:20}
+.xrv .xrv-title-play::after{content:attr(data-tip);right:-4px;bottom:calc(100% + 9px);width:max-content;max-width:190px;padding:7px 10px;border-radius:4px;background:#1a2332;color:#fff;font:400 12px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none;text-align:left;white-space:normal;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+.xrv .xrv-title-play::before{content:"";right:calc(.75em - 6px);bottom:calc(100% + 3px);border:6px solid transparent;border-top-color:#1a2332;border-bottom:0}
+.xrv .xrv-title-play:hover::after,.xrv .xrv-title-play:hover::before,.xrv .xrv-title-play:focus-visible::after,.xrv .xrv-title-play:focus-visible::before{opacity:1;visibility:visible;transition-delay:.15s,0s}
+@media (hover:none){.xrv .xrv-title-play::after,.xrv .xrv-title-play::before{display:none}} /* touch: a tap just plays */
+@media (max-width:767.98px){.xrv .xrv-title-play{display:none}} /* phones: the poster is the play target (matches XRV_DESKTOP_MIN) */
+@media (forced-colors:active){.xrv .xrv-title-play::after{border:1px solid CanvasText}}
 .xrv-date{display:block;margin:-2px 0 7px;font-size:12.5px;line-height:1.3;color:var(--xrv-date-color,var(--xrv-muted,#5a6573));font-variant-numeric:tabular-nums}
 /* Match the production carousel caption (13px / 1.3) and cap the blurb at ~5 lines so cards stay uniform. */
 .xrv-desc{font-size:13px;color:var(--xrv-desc,#4a5663);line-height:1.3;margin:0 0 9px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;line-clamp:5;overflow:hidden}
@@ -2151,15 +2190,21 @@ function xrv_inline_css() {
 .xrv-caro-dot.is-active{background:var(--xrv-primary,#013C60)}
 .xrv-caro-dot:focus-visible{outline:2px solid var(--xrv-accent,#019AB3);outline-offset:2px}
 @media (max-width:880px){.xrv-caro-track .xrv-card{flex-basis:50%;max-width:50%}}
-/* Mobile: drop the JS arrow/dot carousel for a native, thumb-swipeable scroll-snap strip (peeks the next
-   card). transform:none overrides the JS translateX so native scroll takes over; arrows/dots hide. */
+/* Mobile (2.13.0): a native, thumb-swipeable scroll-snap strip showing exactly ONE card (no slice of the
+   next), with the arrows and dots kept so it is obvious there are more. transform:none overrides the JS
+   translateX; on phones the JS moves the strip by scrolling it. The arrows sit on the poster's middle
+   (container units; older browsers fall back to the desktop position). */
 @media (max-width:560px){
-	.xrv-carousel{padding:0}
-	.xrv-caro-viewport{overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+	.xrv-carousel{padding:0;container-type:inline-size}
+	.xrv-caro-viewport{overflow-x:auto;scroll-snap-type:x mandatory;-webkit-overflow-scrolling:touch;scrollbar-width:none;overscroll-behavior-x:contain}
 	.xrv-caro-viewport::-webkit-scrollbar{display:none}
 	.xrv-caro-track{transform:none !important}
-	.xrv-caro-track .xrv-card{flex:0 0 84%;max-width:84%;scroll-snap-align:center}
-	.xrv-caro-arrow,.xrv-caro-dots{display:none}
+	.xrv-caro-track .xrv-card{flex:0 0 100%;max-width:100%;scroll-snap-align:start;scroll-snap-stop:always}
+	.xrv-caro-arrow{width:34px;height:34px;font-size:20px;top:calc((100cqw - 24px) * .28125)}
+	.xrv-caro-prev{left:2px}
+	.xrv-caro-next{right:2px}
+	.xrv-caro-arrow:disabled{visibility:hidden}
+	.xrv-caro-dots{margin-top:14px}
 	.xrv-section-title{font-size:26px !important}
 }
 /* Load more + subscribe row (under the browse grid) */
@@ -2450,6 +2495,16 @@ function xrv_inline_js() {
 			frame.appendChild(ov);
 		}
 
+		// 2.13.0: one video at a time. An inline player is remembered page-wide (every gallery shares it), and
+		// starting another video, or the card being swiped or filtered out of view, puts its poster back,
+		// which stops the sound.
+		function xrvStopInline(){
+			var n = window.__xrvInlineNode; if(!n) return;
+			window.__xrvInlineNode = null;
+			if(!n.parentNode) return;
+			if(n.__xrvFacade){ n.parentNode.replaceChild(n.__xrvFacade, n); } else { n.parentNode.removeChild(n); }
+		}
+
 		function playCard(card, btn){
 			var id = card.getAttribute('data-vid'); if(!id) return;
 			var provider = card.getAttribute('data-provider') || 'youtube';
@@ -2461,10 +2516,13 @@ function xrv_inline_js() {
 			var info = { title:title, isShort:short, when:(card.getAttribute('data-when') || ''), desc:(card.getAttribute('data-desc') || ''), details:lbDetails, descMode:lbDesc, pageUrl:((lbLink && titleLink) ? titleLink.href : ''), i18n:i18n };
 			var node = xrvEmbedNode(provider, id, hash, title, short);
 			if(effectivePlayback() === 'inline'){
+				xrvStopInline();
 				var frame = (btn && btn.closest) ? (btn.closest('.xrv-frame') || btn.parentNode) : card.querySelector('.xrv-frame');
-				if(btn && btn.replaceWith){ btn.replaceWith(node); } else if(frame){ frame.appendChild(node); }
+				if(btn && btn.parentNode){ btn.parentNode.replaceChild(node, btn); node.__xrvFacade = btn; } else if(frame){ frame.appendChild(node); }
 				if(frame && frame.style){ frame.style.lineHeight = '0'; }
+				window.__xrvInlineNode = node;
 			} else {
+				xrvStopInline();
 				xrvOpenModal(node, info); /* shorts pop in a 9:16 portrait modal (no caption) */
 			}
 			window.dataLayer = window.dataLayer || [];
@@ -2486,6 +2544,17 @@ function xrv_inline_js() {
 				gc.dataset.xrvConsented = '1';
 				closeOverlay(gc);
 				playCard(gc, gc.querySelector('.xrv-facade'));
+				return;
+			}
+			// 2.13.0: the play button beside a title plays exactly like the poster (same consent check). Once the
+			// poster has been swapped for an inline player there is nothing left to start.
+			var tp = e.target && e.target.closest ? e.target.closest('.xrv-title-play') : null;
+			if(tp){
+				var tcard = tp.closest('.xrv-card'); if(!tcard) return;
+				var tfac = tcard.querySelector('.xrv-facade');
+				if(!tfac && effectivePlayback() === 'inline') return; // already playing in this card
+				if(consentRequiredNow() && tcard.dataset.xrvConsented !== '1'){ showConsentOverlay(tcard); return; }
+				playCard(tcard, tfac);
 				return;
 			}
 			var btn = e.target && e.target.closest ? e.target.closest('.xrv-facade') : null;
@@ -2540,23 +2609,43 @@ function xrv_inline_js() {
 			var cprev = caro.querySelector('.xrv-caro-prev');
 			var cnext = caro.querySelector('.xrv-caro-next');
 			var dotsWrap = caro.querySelector('.xrv-caro-dots');
-			var page = 0;
-			var colsAt = function(){ var w = caro.clientWidth; if(w < 560) return 1; if(w < 880) return 2; return parseInt(caro.getAttribute('data-cols'),10) || 3; };
+			var cvp = caro.querySelector('.xrv-caro-viewport');
+			var page = 0, dotCount = -1;
+			// 2.13.0: on phones (the CSS breakpoint) the strip is a native scroller showing one card; arrows and
+			// dots scroll it, and a swipe moves the active dot. Elsewhere the track pages with translateX.
+			var nativeStrip = function(){ return !!(cvp && window.matchMedia && window.matchMedia('(max-width:560px)').matches); };
+			var colsAt = function(){ if(nativeStrip()) return 1; var w = caro.clientWidth; if(w < 560) return 1; if(w < 880) return 2; return parseInt(caro.getAttribute('data-cols'),10) || 3; };
 			var pageCount = function(){ return Math.max(1, Math.ceil(ccards.length / colsAt())); };
-			var renderCaro = function(){
-				if(page > pageCount()-1) page = pageCount()-1; if(page < 0) page = 0;
-				if(track) track.style.transform = 'translateX(' + (-page * 100) + '%)';
-				if(dotsWrap){
-					dotsWrap.innerHTML = '';
-					for(var i=0;i<pageCount();i++){ (function(i){ var d=document.createElement('button'); d.type='button'; d.className='xrv-caro-dot'+(i===page?' is-active':''); d.setAttribute('aria-label','Page '+(i+1)); d.addEventListener('click',function(){ page=i; renderCaro(); }); dotsWrap.appendChild(d); })(i); }
+			var paintCaro = function(){
+				var n = pageCount();
+				if(dotsWrap && n !== dotCount){
+					dotCount = n; dotsWrap.innerHTML = '';
+					for(var i=0;i<n;i++){ (function(i){ var d=document.createElement('button'); d.type='button'; d.className='xrv-caro-dot'; d.setAttribute('aria-label','Page '+(i+1)); d.addEventListener('click',function(){ page=i; renderCaro(true); }); dotsWrap.appendChild(d); })(i); }
 				}
+				if(dotsWrap){ Array.prototype.forEach.call(dotsWrap.children, function(d, i){ d.className = 'xrv-caro-dot' + (i === page ? ' is-active' : ''); }); }
 				if(cprev) cprev.disabled = (page <= 0);
-				if(cnext) cnext.disabled = (page >= pageCount()-1);
+				if(cnext) cnext.disabled = (page >= n-1);
+				var live = window.__xrvInlineNode;
+				if(live && caro.contains(live)){
+					var li = ccards.indexOf(live.closest ? live.closest('.xrv-card') : null), lc = colsAt();
+					if(li > -1 && (li < page * lc || li >= (page + 1) * lc)) xrvStopInline();
+				}
 			};
-			if(cprev) cprev.addEventListener('click', function(){ if(page>0){ page--; renderCaro(); } });
-			if(cnext) cnext.addEventListener('click', function(){ if(page<pageCount()-1){ page++; renderCaro(); } });
-			var crt; window.addEventListener('resize', function(){ clearTimeout(crt); crt = setTimeout(renderCaro, 150); });
-			renderCaro();
+			var renderCaro = function(smooth){
+				if(page > pageCount()-1) page = pageCount()-1; if(page < 0) page = 0;
+				if(nativeStrip()){
+					var x = page * cvp.clientWidth;
+					if(Math.abs(cvp.scrollLeft - x) > 2){ if(cvp.scrollTo){ cvp.scrollTo({ left:x, behavior:(smooth ? 'smooth' : 'auto') }); } else { cvp.scrollLeft = x; } }
+				} else if(track){
+					track.style.transform = 'translateX(' + (-page * 100) + '%)';
+				}
+				paintCaro();
+			};
+			if(cprev) cprev.addEventListener('click', function(){ if(page>0){ page--; renderCaro(true); } });
+			if(cnext) cnext.addEventListener('click', function(){ if(page<pageCount()-1){ page++; renderCaro(true); } });
+			if(cvp){ var csr = 0; cvp.addEventListener('scroll', function(){ if(!nativeStrip() || csr) return; csr = (window.requestAnimationFrame || setTimeout)(function(){ csr = 0; var w = cvp.clientWidth || 1; var p = Math.round(cvp.scrollLeft / w); if(p !== page){ page = p; paintCaro(); } }); }, { passive:true }); }
+			var crt; window.addEventListener('resize', function(){ clearTimeout(crt); crt = setTimeout(function(){ renderCaro(false); }, 150); });
+			renderCaro(false);
 		} catch(err){ if(window.console && console.error) console.error('XRV carousel', err); } }
 
 		// ---- Browse grid: filter / search / sort (only when the controls + grid are present) ----
@@ -2584,7 +2673,13 @@ function xrv_inline_js() {
 
 			var groupVals = function(card, g){ return (card.getAttribute('data-'+g) || '').split(' ').filter(Boolean); };
 			var matchGroup = function(g, card){ if(state[g].length === 0) return true; var vals = groupVals(card, g); return state[g].some(function(v){ return vals.indexOf(v) > -1; }); };
-			var matchSearch = function(card){ if(!state.q) return true; return (card.getAttribute('data-search') || '').indexOf(state.q) > -1; };
+			// 2.13.0: every typed word must match the START of a word in the index ("mary" finds Mary, not
+			// "primary"; "vig" finds Vig, not "Navigating"). Words may appear in any order.
+			var qWords = [];
+			var escRe = function(t){ return t.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'); };
+			var wordRe = function(w){ try { return new RegExp('(?:^|[^\\p{L}\\p{N}])' + escRe(w), 'u'); } catch(err){ return new RegExp('(?:^|[^a-z0-9\\u00c0-\\uffff])' + escRe(w)); } };
+			var setQuery = function(q){ state.q = q; qWords = q ? q.split(/\s+/).filter(Boolean).map(wordRe) : []; };
+			var matchSearch = function(card){ if(!qWords.length) return true; var idx = card.getAttribute('data-search') || ''; return qWords.every(function(re){ return re.test(idx); }); };
 			// Ties break on the server position (data-pos), so equal dates keep the curated order instead of
 			// whatever the browser's sort leaves; "curated" uses the curated rank (data-cpos).
 			var cmp = function(a, b){
@@ -2611,6 +2706,8 @@ function xrv_inline_js() {
 						c.style.display = 'none';
 					}
 				});
+				var live = window.__xrvInlineNode;
+				if(live && grid.contains(live)){ var lcard = live.closest ? live.closest('.xrv-card') : null; if(lcard && lcard.style.display === 'none') xrvStopInline(); }
 				if(shownEl) shownEl.textContent = visible;
 				if(totalEl) totalEl.textContent = matched;
 				if(emptyEl) emptyEl.style.display = matched ? 'none' : 'block';
@@ -2618,7 +2715,7 @@ function xrv_inline_js() {
 			};
 			var resetVisible = function(){ visibleLimit = pageSize; };
 
-			if(qEl) qEl.addEventListener('input', function(){ state.q = this.value.trim().toLowerCase(); resetVisible(); apply(); });
+			if(qEl) qEl.addEventListener('input', function(){ setQuery(this.value.trim().toLowerCase()); resetVisible(); apply(); });
 			if(sortEl) sortEl.addEventListener('change', function(){ state.sort = this.value; resetVisible(); apply(); });
 			ROOT.querySelectorAll('.xrv-chip').forEach(function(chip){
 				chip.addEventListener('click', function(){
@@ -2639,7 +2736,7 @@ function xrv_inline_js() {
 			if(loadMoreBtn) loadMoreBtn.addEventListener('click', function(){ visibleLimit += loadStep; apply(); });
 			var resetBtn = ROOT.querySelector('.xrv-reset');
 			if(resetBtn) resetBtn.addEventListener('click', function(){
-				state = { q:'', series:[], audience:[], topic:[], sort:seed };
+				state = { q:'', series:[], audience:[], topic:[], sort:seed }; qWords = [];
 				if(qEl) qEl.value = '';
 				if(sortEl) sortEl.value = seed;
 				ROOT.querySelectorAll('.xrv-chip').forEach(function(x){ x.setAttribute('aria-pressed','false'); });
@@ -2710,6 +2807,7 @@ function xrv_register_block() {
 			'orderby' => $str, 'hover_style' => $str, 'card_align' => $str, 'card_date' => $str, 'desc_chars' => $str,
 			'show_duration' => $str, 'subscribe_icon' => $str, 'lightbox_desc' => $str, 'lightbox_page_link' => $str,
 			'thumb_link' => $str, 'preconnect' => $str,
+			'title_play' => $str, // 2.13.0
 		),
 	) );
 }
@@ -2774,6 +2872,7 @@ function xrv_block_editor_js() {
 						pick('hover_style', 'Hover effect', [ {label:'Zoom', value:'zoom'}, {label:'Dim', value:'dim'}, {label:'None', value:'none'} ]),
 						pick('card_align', 'Text alignment', [ {label:'Automatic (grid left, carousel centred)', value:'auto'}, {label:'Left', value:'left'}, {label:'Centred', value:'center'} ]),
 						onOff('card_date', 'Upload date on cards', 'Show', 'Hide'),
+						onOff('title_play', 'Play button beside titles', 'Show', 'Hide'),
 						onOff('show_duration', 'Duration badge', 'Show', 'Hide'),
 						el(TextControl, { label:'Trim descriptions to N characters', help:'Blank = site default, 0 = no trim. The lightbox keeps the full text.', type:'number', min:0, value:(a.desc_chars===undefined?'':a.desc_chars), onChange:f('desc_chars') }),
 						pick('subscribe_icon', 'Subscribe icon', [ {label:'YouTube red', value:'brand'}, {label:'Button text colour', value:'mono'} ]),
@@ -3288,7 +3387,7 @@ function xrv_render_single( $post_id, $playback = 'inline', $args = array() ) {
 <div<?php echo xrv_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_root_attrs ?>>
 	<?php echo xrv_head_assets_once(); ?>
 	<div class="xrv-grid" style="column-count:1">
-		<?php echo xrv_render_card( $r, $meta, ! empty( $args['watch'] ), $o ); ?>
+		<?php echo xrv_render_card( $r, $meta, ! empty( $args['watch'] ), array( 'title_play' => false ) + $o ); ?>
 	</div>
 	<?php echo xrv_footer_js_once(); ?>
 </div>
@@ -3391,7 +3490,7 @@ function xrv_render_single_url( $url, $playback = 'inline', $poster_attr = '', $
 <div<?php echo xrv_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_root_attrs ?>>
 	<?php echo xrv_head_assets_once(); ?>
 	<div class="xrv-grid" style="column-count:1">
-		<?php echo xrv_render_card( $r, 'full', false, $o ); ?>
+		<?php echo xrv_render_card( $r, 'full', false, array( 'title_play' => false ) + $o ); ?>
 	</div>
 	<?php echo xrv_footer_js_once(); ?>
 </div>
@@ -3708,6 +3807,10 @@ function xrv_render_meta_box( $post ) {
 		. '<textarea id="_xrv_description" name="_xrv_description" rows="3" class="widefat" placeholder="A short, plain-language summary of the video.">'
 		. esc_textarea( $desc ) . '</textarea></p>';
 
+	// 2.13.0: speakers are searchable (a visitor can type a panelist's name) but not shown on the card.
+	echo '<p style="margin:0 0 14px"><label for="_xrv_speakers" style="display:block;font-weight:600;margin-bottom:4px">Speakers <span style="font-weight:400;color:#787c82">(optional &mdash; comma-separated; included in the gallery search, not shown)</span></label>'
+		. '<input type="text" id="_xrv_speakers" name="_xrv_speakers" class="widefat" value="' . esc_attr( (string) get_post_meta( $post->ID, '_xrv_speakers', true ) ) . '" placeholder="First Last, First Last"></p>';
+
 	// Watch page — a per-video standalone page (this video's own permalink) with the embedded player and
 	// VideoObject schema. On by default: the card title links to it, and the card still plays in the modal.
 	$watch_on = '0' !== (string) get_post_meta( $post->ID, '_xrv_watch_page', true ); // default on
@@ -3857,6 +3960,10 @@ function xrv_save_meta( $post_id, $post ) {
 	// Description + manual metadata. Percent-preserving: "50%" and "%20" in a URL survive the save (2.11.0).
 	if ( isset( $_POST['_xrv_description'] ) ) {
 		update_post_meta( $post_id, '_xrv_description', xrv_sanitize_multiline( wp_unslash( $_POST['_xrv_description'] ) ) );
+	}
+	if ( isset( $_POST['_xrv_speakers'] ) ) {
+		$speakers = xrv_clean_speakers( wp_unslash( $_POST['_xrv_speakers'] ) );
+		if ( '' === $speakers ) { delete_post_meta( $post_id, '_xrv_speakers' ); } else { update_post_meta( $post_id, '_xrv_speakers', $speakers ); }
 	}
 	if ( isset( $_POST['_xrv_transcript'] ) ) {
 		update_post_meta( $post_id, '_xrv_transcript', xrv_sanitize_multiline( wp_unslash( $_POST['_xrv_transcript'] ) ) );
@@ -4157,6 +4264,7 @@ function xrv_settings_defaults() {
 		'hover_style'        => 'zoom',      // zoom | dim | none: the poster's hover / focus treatment
 		'card_align'         => 'auto',      // auto (grid left, carousel centred) | left | center
 		'card_date'          => 0,           // show the upload date on each card
+		'title_play'         => 0,           // 2.13.0: a small play button beside each card title (opens the player)
 		'desc_chars'         => 0,           // trim the visible card description to N characters (0 = no trim)
 		'show_duration'      => 1,           // duration badge on the poster
 		'subscribe_icon'     => 'brand',     // brand (red YouTube mark) | mono (button text colour, triangle cut out)
@@ -4238,6 +4346,7 @@ function xrv_sanitize_settings( $in ) {
 	$out['hover_style']        = xrv_setting_enum( $in, 'hover_style', array( 'zoom', 'dim', 'none' ), $d['hover_style'] );
 	$out['card_align']         = xrv_setting_enum( $in, 'card_align', array( 'auto', 'left', 'center' ), $d['card_align'] );
 	$out['card_date']          = xrv_setting_bool( $in, 'card_date', $d['card_date'] );
+	$out['title_play']         = xrv_setting_bool( $in, 'title_play', $d['title_play'] );
 	$out['desc_chars']         = min( 2000, max( 0, (int) xrv_setting_str( $in, 'desc_chars', $d['desc_chars'] ) ) );
 	$out['show_duration']      = xrv_setting_bool( $in, 'show_duration', $d['show_duration'] );
 	$out['subscribe_icon']     = xrv_setting_enum( $in, 'subscribe_icon', array( 'brand', 'mono' ), $d['subscribe_icon'] );
@@ -5049,6 +5158,8 @@ function xrv_render_settings_page() {
 					<td>
 						<input type="hidden" name="xrv_settings[card_date]" value="0">
 						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[card_date]" value="1" <?php checked( ! empty( $s['card_date'] ) ); ?>> <?php esc_html_e( 'Show the upload date under each title', 'xroad-videos' ); ?></label>
+						<input type="hidden" name="xrv_settings[title_play]" value="0">
+						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[title_play]" value="1" <?php checked( ! empty( $s['title_play'] ) ); ?>> <?php esc_html_e( 'Show a play button beside each title (the title stays a link to the video page)', 'xroad-videos' ); ?></label>
 						<input type="hidden" name="xrv_settings[show_duration]" value="0">
 						<label style="display:block"><input type="checkbox" name="xrv_settings[show_duration]" value="1" <?php checked( ! empty( $s['show_duration'] ) ); ?>> <?php esc_html_e( 'Show the running time on each poster', 'xroad-videos' ); ?></label>
 						<p class="description" style="max-width:760px"><?php esc_html_e( 'The date uses the video\'s upload date, or its post date when none is set, and shows with any Card text choice. Hiding the running time keeps the Shortest / Longest sort working.', 'xroad-videos' ); ?></p>
@@ -6542,7 +6653,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		if ( ! is_array( $rec ) ) {
 			return array( 'errors' => array( 'record is not a JSON object' ), 'warnings' => array(), 'v' => array( 'provider' => '', 'id' => '' ) );
 		}
-		$known = array( 'provider', 'id', 'url', 'title', 'slug', 'post_date', 'menu_order', 'watch_page', 'dedicated_url', 'description', 'desc', 'upload', 'published_at', 'duration', 'is_short', 'poster_id', 'poster_path', 'terms', 'series', 'audience', 'topic' );
+		$known = array( 'provider', 'id', 'url', 'title', 'slug', 'post_date', 'menu_order', 'watch_page', 'dedicated_url', 'description', 'desc', 'speakers', 'upload', 'published_at', 'duration', 'is_short', 'poster_id', 'poster_path', 'terms', 'series', 'audience', 'topic' );
 		foreach ( array_keys( $rec ) as $k ) {
 			if ( ! in_array( (string) $k, $known, true ) ) {
 				$w[] = sprintf( 'unknown field "%s" ignored', $k );
@@ -6612,6 +6723,15 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$v['description'] = xrv_sanitize_multiline( (string) $rec[ $desc_key ] );
 			} else {
 				$e[] = $desc_key . ' must be a string';
+			}
+		}
+		if ( array_key_exists( 'speakers', $rec ) ) { // 2.13.0
+			if ( is_scalar( $rec['speakers'] ) || null === $rec['speakers'] ) {
+				$v['speakers'] = xrv_clean_speakers( (string) $rec['speakers'] );
+			} elseif ( is_array( $rec['speakers'] ) ) {
+				$v['speakers'] = xrv_clean_speakers( implode( ', ', array_filter( $rec['speakers'], 'is_scalar' ) ) );
+			} else {
+				$e[] = 'speakers must be a string or a list of names';
 			}
 		}
 		if ( '' !== $str( 'upload' ) ) {
@@ -6893,6 +7013,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( isset( $v[ $f ] ) ) {
 				$d[ 'meta.' . $mk ] = $v[ $f ];
 			}
+		}
+		if ( isset( $v['speakers'] ) ) { // 2.13.0: "" clears
+			$d['meta._xrv_speakers'] = '' === $v['speakers'] ? null : $v['speakers'];
 		}
 		if ( isset( $v['watch_page'] ) && ! ( '1' === $v['watch_page'] && $pid && null === xrv_cli_field_get( $pid, 'meta._xrv_watch_page' ) ) ) {
 			$d['meta._xrv_watch_page'] = $v['watch_page']; // absent already means "on": no write for an explicit '1'
@@ -7557,7 +7680,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		if ( 'collection' === $type ) {
 			return array( 'post.post_title', 'post.post_status', 'post.post_name', 'meta._xrvc_video_ids', 'meta._xrvc_layout', 'meta._xrvc_orderby' );
 		}
-		return array( 'post.post_status', 'post.menu_order', 'post.post_date', 'post.post_date_gmt', 'meta._xrv_dedicated_url', 'meta._xrv_watch_page' );
+		return array( 'post.post_status', 'post.menu_order', 'post.post_date', 'post.post_date_gmt', 'meta._xrv_dedicated_url', 'meta._xrv_watch_page', 'meta._xrv_speakers' );
 	}
 
 	/**
@@ -7642,7 +7765,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 
 	/* ---- 12j. Apply: validate a manifest into a plan (no writes) ---- */
 
-	/** One manifest video: patches only status, dedicated_url (null / "" deletes), watch_page, menu_order, post_date. */
+	/** One manifest video: patches only status, dedicated_url (null / "" deletes), watch_page, menu_order, post_date, speakers (2.13.0; null / "" deletes). */
 	function xrv_cli_apply_video_spec( $vrec, &$e ) {
 		$prov = ( isset( $vrec['provider'] ) && is_scalar( $vrec['provider'] ) && '' !== (string) $vrec['provider'] ) ? (string) $vrec['provider'] : 'youtube';
 		$ref  = xrv_cli_parse_ref( $prov . ':' . ( isset( $vrec['id'] ) && is_scalar( $vrec['id'] ) ? (string) $vrec['id'] : '' ) );
@@ -7695,6 +7818,14 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$e[] = sprintf( 'videos %s: %s', $key, $u->get_error_message() );
 			} else {
 				$d['meta._xrv_dedicated_url'] = '' === $u ? null : $u;
+			}
+		}
+		if ( array_key_exists( 'speakers', $src ) ) { // 2.13.0
+			if ( null === $src['speakers'] || is_scalar( $src['speakers'] ) || is_array( $src['speakers'] ) ) {
+				$sp = xrv_clean_speakers( is_array( $src['speakers'] ) ? implode( ', ', array_filter( $src['speakers'], 'is_scalar' ) ) : (string) $src['speakers'] );
+				$d['meta._xrv_speakers'] = '' === $sp ? null : $sp;
+			} else {
+				$e[] = sprintf( 'videos %s: speakers must be a string or a list of names', $key );
 			}
 		}
 		return array( 'ref' => $key, 'post_id' => $pid, 'desired' => $d );
@@ -8093,6 +8224,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 					'published_at'  => $pub,
 					'is_short'      => '1' === (string) get_post_meta( $pid, '_xrv_short', true ),
 					'description'   => (string) get_post_meta( $pid, '_xrv_description', true ),
+					'speakers'      => '' === (string) get_post_meta( $pid, '_xrv_speakers', true ) ? null : (string) get_post_meta( $pid, '_xrv_speakers', true ),
 				),
 			);
 		}

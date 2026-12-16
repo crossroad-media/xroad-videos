@@ -166,6 +166,7 @@ The file is a JSON array of records (or `{"videos": [...]}`). Formats are strict
 | `watch_page` | `true` / `false` (also `"1"` / `"0"`, `"yes"` / `"no"`). |
 | `dedicated_url` | A site-relative path (`/old-page/`, resolved against the site address) or an absolute `http(s)` URL. The video's own address redirects there. `null` or `""` removes it. |
 | `description` (or `desc`) | Text; percent signs, backslashes and brackets are kept. |
+| `speakers` | 2.13.0. Names, as `"A, B"` or `["A","B"]`. Searchable in the gallery, not shown. `""` removes them. |
 | `upload` | `YYYY-MM-DD`, a real calendar date. |
 | `published_at` | ISO 8601 with a zone, e.g. `2025-03-04T18:30:00Z`. Stored in UTC; it breaks ties in the newest / oldest order. |
 | `duration` | ISO 8601, e.g. `PT58M46S` (not `58:46`). |
@@ -196,7 +197,7 @@ A manifest has four sections: `settings` (never the API key), `permalinks`, `col
 - `apply` defaults to `--sections=settings,collections`. **Permalinks are applied only when named and confirmed** with `--confirm-urls`; first the command lists everything the new base would shadow (a page, post, category or rewrite rule already at that address) and every dedicated URL that will no longer match.
 - `apply` validates every section first and writes nothing if any record is invalid. Before changing anything it writes a **pre-image** to its log: the raw settings and permalinks, each collection and video it touches, and the channel-sync schedule.
 - Settings are merged onto the current ones and sanitized; `sync_*` keys are never touched unless you pass `--include-sync`.
-- The `videos` section patches only status, `dedicated_url` (including removal), `watch_page`, Order and date.
+- The `videos` section patches only status, `dedicated_url` (including removal), `watch_page`, Order, date and (2.13.0) `speakers` (`null` or `""` removes them).
 - One run applies settings, then permalinks (the rewrite rules are rebuilt at once), then videos, then collections, then flushes the object cache (and WP Engine's caches when present). Because it is one process, there is no moment where the new address exists but the old redirect still points away.
 
 ### Handing addresses over: `wp xrv handover` and `wp xrv list` (2.11.1)

@@ -96,6 +96,7 @@ Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `d
 | `card_meta` | `full` | Text under each poster: `full` (description + tags), `compact` (description), or `title`. |
 | `card_align` | `auto` | `auto` (grids left, carousels centred), `left`, or `center`. Title, date, description and tags follow it. |
 | `card_date` | `false` | `true` shows the upload date (or the post date) under each title as `<time datetime>`; format with the `xrv_card_date_format` filter. |
+| `title_play` | `false` | `true` adds a play button beside each card title, at 768px and wider. It opens the same player as the poster, with the same consent rules; the title stays a link to the video page. Never shown on a watch page. |
 | `desc_chars` | `0` | Trim the visible card description to N characters at a word boundary with "…" (0 = no trim). The lightbox keeps the full text. Screen-reader users also hear only the trimmed text on the card. |
 | `show_duration` | `true` | `false` hides the running-time badge (the duration sort still works). |
 | `hover_style` | `zoom` | `zoom`, `dim` (darkens the poster), or `none`. Also used on keyboard focus; reduced-motion visitors get no zoom or fade. |
@@ -208,6 +209,16 @@ On play, the plugin pushes to `window.dataLayer`:
 Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag reading those data-layer variables. Because the facade never refreshes the page, it avoids the attribution corruption that page-refresh consent workarounds cause.
 
 ## Changelog
+
+### 2.13.0
+
+Front end, the edit screen and WP-CLI.
+
+- **Play button beside titles** (`title_play`, Settings > Card extras, off by default). A small icon after each card title, a window with a play mark, opens the same player as the poster, behind the same consent prompt. On hover or keyboard focus a plain-language tooltip says what happens ("Play this video in a pop-up window. You stay on this page."); the accessible name is "Play {title} in a pop-up player". The title stays a real link to the video's page. The button shows only at 768px and up, because on phones the poster is the play target, and never on a watch page.
+- **Featured carousel on phones shows one card at a time.** At 560px and below each card now fills the strip, so there's no slice of the next card. The arrows and dots stay visible, so it's clear there are more. A swipe moves the active dot, and the arrows and dots scroll the strip. Before, phones showed 84% of a card plus part of the next, with no arrows or dots.
+- **Search matches the start of a word.** Each typed word must match the beginning of a word in the title, description, terms or speakers, in any order. So "mary" finds Mary but not "primary", and "vig" no longer matches "Navigating". The index is now lowercased with multibyte rules, to match the browser's `toLowerCase()`.
+- **One video at a time when playing in place.** With inline playback, including phones under "Lightbox on desktop, inline on mobile", starting a video puts any other playing video back to its poster, which stops its sound. The same happens when the playing card is swiped out of the featured carousel or hidden by a search or filter. Before, a video swiped out of view kept playing.
+- **Speakers field.** Each video gets an optional comma-separated **Speakers** field in the edit screen (`_xrv_speakers`). It is part of the search index and not shown on the card. `wp xrv import` reads `speakers` (a string or a list), `wp xrv export` writes it, and `wp xrv apply` patches it (`null` or `""` removes it). An apply rollback restores it.
 
 ### 2.12.1
 
