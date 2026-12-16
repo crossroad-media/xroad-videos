@@ -96,6 +96,7 @@ Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `d
 | `card_meta` | `full` | Text under each poster: `full` (description + tags), `compact` (description), or `title`. |
 | `card_align` | `auto` | `auto` (grids left, carousels centred), `left`, or `center`. Title, date, description and tags follow it. |
 | `card_date` | `false` | `true` shows the upload date (or the post date) under each title as `<time datetime>`; format with the `xrv_card_date_format` filter. |
+| `title_play` | `false` | `true` adds a play button beside each card title, at 768px and wider. It opens the same player as the poster, with the same consent rules; the title stays a link to the video page. Never shown on a watch page. |
 | `desc_chars` | `0` | Trim the visible card description to N characters at a word boundary with "…" (0 = no trim). The lightbox keeps the full text. Screen-reader users also hear only the trimmed text on the card. |
 | `show_duration` | `true` | `false` hides the running-time badge (the duration sort still works). |
 | `hover_style` | `zoom` | `zoom`, `dim` (darkens the poster), or `none`. Also used on keyboard focus; reduced-motion visitors get no zoom or fade. |
@@ -108,7 +109,7 @@ Booleans accept `true` / `false` (also `1` / `0`, `yes` / `no`, `on` / `off`).
 
 | Attribute | Default | What it does |
 |---|---|---|
-| `consent_notice` | `off` | `geo` = **Global** (opt-in prompt for EU/UK/EEA/CH; one-click + facade elsewhere, including US / CCPA), `strict` = **Strict GDPR** (opt-in prompt for everyone), `off` = **Facade only** (no prompt). See [Privacy, consent & GDPR](#privacy-consent--gdpr). Watch pages and `[xroad-video]` embeds follow the site setting. |
+| `consent_notice` | `off` | `geo` = **Global** (opt-in prompt for EU/UK/EEA/CH; one-click + facade elsewhere, including US / CCPA), `cmp` = **Follow the cookie banner** (CookieYes; Global when no banner is found), `strict` = **Strict GDPR** (opt-in prompt for everyone), `off` = **Facade only** (no prompt). See [Privacy, consent & GDPR](#privacy-consent--gdpr). Watch pages and `[xroad-video]` embeds follow the site setting. |
 | `consent_text` | built-in | Body text of the consent prompt. |
 | `consent_button` | `Load video` | Accept-button label. |
 | `consent_decline` | `No thanks` | Decline-button label. |
@@ -180,6 +181,7 @@ On top of that baseline, the **Consent mode** (Settings → Videos → Settings,
 | Mode | `consent_notice` | What the visitor gets | Pre-click contact with the host |
 |---|---|---|---|
 | **Global** *(recommended)* | `geo` | EU/UK/EEA/CH visitors get the opt-in "Load video" prompt; everyone else (including US / CCPA) plays in one click | **none** (with Warm-up on hover turned on: none for prompted visitors, a hover connection for others) |
+| **Follow the cookie banner** | `cmp` | one click when the visitor has granted every category in `consent_categories` (default `functional`) in the site's CookieYes banner; the opt-in prompt, with a link back to the banner's settings, when they declined or have not answered. No banner on the page: same as Global | **none** (with Warm-up on hover turned on: a hover connection only after consent) |
 | **Strict GDPR** | `strict` | opt-in prompt for **every** visitor, worldwide | **none** for anyone |
 | **Facade only** | `off` | no prompt or notice | **none** (with Warm-up on hover turned on: a hover connection, no data or cookies) |
 
@@ -207,6 +209,39 @@ On play, the plugin pushes to `window.dataLayer`:
 Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag reading those data-layer variables. Because the facade never refreshes the page, it avoids the attribution corruption that page-refresh consent workarounds cause.
 
 ## Changelog
+
+### 2.13.1
+
+Front end.
+
+- **YouTube starts on the first tap in Safari and on phones.** Safari (iPhone, iPad and Mac) and most phone browsers ignore `autoplay=1` on a player created after the click, so the visitor also had to tap YouTube's own play button. On those browsers XRV now creates the player with YouTube's player API, still on youtube-nocookie.com, and starts it as soon as it is ready. The API script (`www.youtube.com/iframe_api`) is fetched on the click, never before. If it cannot load within 4 seconds, for example because a cookie banner blocks youtube.com scripts, the plain embed is used as before. Chrome, Edge and Firefox on desktop are unchanged.
+
+### 2.13.0
+
+Front end, the edit screen and WP-CLI.
+
+- **Play button beside titles** (`title_play`, Settings > Card extras, off by default). A small icon after each card title, a window with a play mark, opens the same player as the poster, behind the same consent prompt. On hover or keyboard focus a plain-language tooltip says what happens ("Play this video in a pop-up window. You stay on this page."); the accessible name is "Play {title} in a pop-up player". The title stays a real link to the video's page. The button shows only at 768px and up, because on phones the poster is the play target, and never on a watch page.
+- **Featured carousel on phones shows one card at a time.** At 560px and below each card now fills the strip, so there's no slice of the next card. The arrows and dots stay visible, so it's clear there are more. A swipe moves the active dot, and the arrows and dots scroll the strip. Before, phones showed 84% of a card plus part of the next, with no arrows or dots.
+- **Search matches the start of a word.** Each typed word must match the beginning of a word in the title, description, terms or speakers, in any order. So "mary" finds Mary but not "primary", and "vig" no longer matches "Navigating". The index is now lowercased with multibyte rules, to match the browser's `toLowerCase()`.
+- **One video at a time when playing in place.** With inline playback, including phones under "Lightbox on desktop, inline on mobile", starting a video puts any other playing video back to its poster, which stops its sound. The same happens when the playing card is swiped out of the featured carousel or hidden by a search or filter. Before, a video swiped out of view kept playing.
+- **Speakers field.** Each video gets an optional comma-separated **Speakers** field in the edit screen (`_xrv_speakers`). It is part of the search index and not shown on the card. `wp xrv import` reads `speakers` (a string or a list), `wp xrv export` writes it, and `wp xrv apply` patches it (`null` or `""` removes it). An apply rollback restores it.
+
+### 2.12.1
+
+WP-CLI. Run logs can stay out of the web root for every command.
+
+- **`wp xrv export --log=<path>`.** Export now takes `--log` like import, apply, handover and collection set. Before, it rejected the flag ("unknown --log parameter") and always wrote to `wp-content/xrv-runs/`.
+- **`wp xrv rollback --log=<path>`.** Rollback takes `--log` too. Without it, the rollback's log now goes in the same folder as the log it undoes, instead of always `wp-content/xrv-runs/`.
+- Why it matters: `wp-content/xrv-runs/` carries a deny-all `.htaccess`, which Nginx ignores. On an Nginx host a log there can be fetched by anyone who knows its name, so keep logs outside the web root with `--log`.
+
+### 2.12.0
+
+Front-end and Settings. A new consent mode; the other three modes are unchanged.
+
+- **Follow the cookie banner.** Consent mode `cmp` uses the visitor's choice in the site's CookieYes banner instead of their region. When every category in the new **Banner categories** setting (`consent_categories`, default `functional`) is granted, a video plays in one click anywhere; when the visitor declined or has not answered, they get the "Load video" prompt, now with a **Cookie settings** link that reopens the banner. Before, Global mode prompted EU visitors who had already accepted and played in one click for US visitors who had declined.
+- **Read at each click.** XRV reads `getCkyConsent()`, or the `cookieyes-consent` cookie before the banner script is ready, so a choice changed in the banner applies to the next click with no reload. Nothing is written to the banner or to browser storage.
+- **No banner, no change.** On a page without CookieYes the mode behaves exactly like Global (region endpoint, same prompt rules). With a banner present, the region call and its sessionStorage flag are skipped.
+- Still no request to any video host before a click, in every mode and every consent state. The page HTML is the same for every visitor, so page caches are unaffected.
 
 ### 2.11.3
 
