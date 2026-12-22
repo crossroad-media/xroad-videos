@@ -97,6 +97,7 @@ Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `d
 | `card_align` | `auto` | `auto` (grids left, carousels centred), `left`, or `center`. Title, date, description and tags follow it. |
 | `card_date` | `false` | `true` shows the upload date (or the post date) under each title as `<time datetime>`; format with the `xrv_card_date_format` filter. |
 | `title_play` | `false` | `true` adds a play button beside each card title, at 768px and wider. It opens the same player as the poster, with the same consent rules; the title stays a link to the video page. Never shown on a watch page. |
+| `watch_button` | `false` | `true` adds a full-width "Watch video" button at the bottom of each card, at every screen size. Buttons line up across a row. It opens the same player as the poster, with the same consent rules, and replaces the `title_play` button; the title stays a link to the video page. Corner radius: `--xrv-watch-radius`. Never shown on a watch page. |
 | `desc_chars` | `0` | Trim the visible card description to N characters at a word boundary with "…" (0 = no trim). The lightbox keeps the full text. Screen-reader users also hear only the trimmed text on the card. |
 | `show_duration` | `true` | `false` hides the running-time badge (the duration sort still works). |
 | `hover_style` | `zoom` | `zoom`, `dim` (darkens the poster), or `none`. Also used on keyboard focus; reduced-motion visitors get no zoom or fade. |
@@ -209,6 +210,12 @@ On play, the plugin pushes to `window.dataLayer`:
 Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag reading those data-layer variables. Because the facade never refreshes the page, it avoids the attribution corruption that page-refresh consent workarounds cause.
 
 ## Changelog
+
+### 2.14.0
+
+Front end, settings and block.
+
+- **"Watch video" button on cards** (`watch_button`, Settings > Card extras, off by default). A full-width outlined button pinned to the bottom of each card, so the buttons line up across a row whatever the length of the title or description. It fills with the primary colour on hover and keyboard focus, and a tooltip says what happens. It opens the same player as the poster, behind the same consent prompt, on every screen size. The accessible name is "Watch video: {title}". The title stays a real link to the video's page. When it is on, the smaller `title_play` button is not shown.
 
 ### 2.13.4
 

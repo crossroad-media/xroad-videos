@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.13.4
+ * Version:           2.14.0
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.13.4' );
+	define( 'XRV_VERSION', '2.14.0' );
 }
 
 /* =================================================================================================
@@ -987,6 +987,7 @@ function xrv_display_opts( $a ) {
 		'align'           => xrv_att_enum( $g( 'card_align' ), array( 'auto', 'left', 'center' ), 'auto' ),
 		'card_date'       => xrv_att_on( $g( 'card_date' ) ),
 		'title_play'      => xrv_att_on( $g( 'title_play' ) ),
+		'watch_button'    => xrv_att_on( $g( 'watch_button' ) ),
 		'desc_chars'      => max( 0, (int) $g( 'desc_chars' ) ),
 		'show_duration'   => xrv_att_on( $g( 'show_duration' ) ),
 		'subscribe_icon'  => xrv_att_enum( $g( 'subscribe_icon' ), array( 'brand', 'mono' ), 'brand' ),
@@ -1005,6 +1006,7 @@ function xrv_display_opts( $a ) {
 function xrv_root_attrs( $o, $classes = array(), $data = array() ) {
 	$cls = array_merge( array( 'xrv' ), (array) $classes, array( 'xrv--hover-' . $o['hover'], 'xrv--align-' . $o['align'] ) );
 	if ( ! $o['show_duration'] ) { $cls[] = 'xrv--nodur'; }
+	if ( ! empty( $o['watch_button'] ) ) { $cls[] = 'xrv--watchbtn'; }
 	if ( 'mono' === $o['subscribe_icon'] ) { $cls[] = 'xrv--yt-mono'; }
 	$attrs = array_merge( array(
 		'data-playback'        => $o['playback'],
@@ -1211,6 +1213,7 @@ function xrv_render( $atts = array() ) {
 		'card_align'         => $s['card_align'],         // auto | left | center
 		'card_date'          => $s['card_date'],          // show the upload date on each card (1/0)
 		'title_play'         => $s['title_play'],         // 2.13.0: play button beside each card title (1/0)
+		'watch_button'       => $s['watch_button'],       // 2.14.0: full-width "Watch video" button at the bottom of each card (1/0)
 		'desc_chars'         => $s['desc_chars'],         // trim the visible card description to N characters (0 = no trim)
 		'show_duration'      => $s['show_duration'],      // duration badge on the poster (1/0)
 		'subscribe_icon'     => $s['subscribe_icon'],     // brand | mono
@@ -1519,6 +1522,7 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 	$o = array_merge( array(
 		'card_date'  => false,
 		'title_play' => false,
+		'watch_button' => false,
 		'desc_chars' => 0,
 		'thumb_link' => 'none',
 		'desc_mode'  => 'plain',
@@ -1566,6 +1570,8 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 	$tp_popup = in_array( ( $o['playback'] ?? 'lightbox' ), array( 'lightbox', 'lightbox-desktop' ), true );
 	/* translators: %s: the video title. */
 	$title_play_label = $tp_popup ? sprintf( __( 'Play %s in a pop-up player', 'xroad-videos' ), $title ) : sprintf( __( 'Play %s', 'xroad-videos' ), $title );
+	/* translators: %s: the video title. Starts with the button's visible words (WCAG 2.5.3 Label in Name). */
+	$watch_label      = sprintf( __( 'Watch video: %s', 'xroad-videos' ), $title );
 	// The tooltip spells it out for anyone unsure what the little icon does.
 	$title_play_tip   = $tp_popup ? __( 'Play this video in a pop-up window. You stay on this page.', 'xroad-videos' ) : __( 'Play this video here.', 'xroad-videos' );
 
@@ -1608,13 +1614,15 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 		<figcaption class="xrv-cap">
 			<h3 class="xrv-title"><?php if ( $dedicated !== '' ) : ?><a class="xrv-title-link" href="<?php echo esc_url( $dedicated ); ?>"><?php echo xrv_esc_html( $title ); ?></a><?php else : echo xrv_esc_html( $title ); endif; ?><?php
 				// 2.13.0: a play button beside the title; the title itself stays a crawlable link to the video page.
-				if ( ! empty( $o['title_play'] ) ) : ?> <button type="button" class="xrv-title-play<?php echo $tp_popup ? ' xrv-title-play--popup' : ''; ?>" aria-label="<?php echo xrv_esc_attr( $title_play_label ); ?>" data-tip="<?php echo xrv_esc_attr( $title_play_tip ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg></button><?php endif; ?></h3>
+				if ( ! empty( $o['title_play'] ) && empty( $o['watch_button'] ) ) : ?> <button type="button" class="xrv-title-play<?php echo $tp_popup ? ' xrv-title-play--popup' : ''; ?>" aria-label="<?php echo xrv_esc_attr( $title_play_label ); ?>" data-tip="<?php echo xrv_esc_attr( $title_play_tip ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg></button><?php endif; ?></h3>
 			<?php if ( ! empty( $o['card_date'] ) && '' !== $ymd ) { echo xrv_card_date_html( $ymd ); } ?>
 			<?php if ( 'title' !== $meta && '' !== $desc_full ) : ?>
 				<?php if ( 'rich' === $o['desc_mode'] ) : ?><p class="xrv-desc xrv-desc--rich"><?php echo xrv_rich_desc_html( $desc_full ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped then wp_kses'd in the helper ?></p>
 				<?php else : ?><p class="xrv-desc"><?php echo xrv_esc_html( $desc_vis ); ?></p><?php endif; ?>
 			<?php endif; ?>
 			<?php if ( 'full' === $meta && $tags_html !== '' ) : ?><p class="xrv-tags"><?php echo $tags_html; ?></p><?php endif; ?>
+			<?php // 2.14.0: a labelled play button, pinned to the bottom of the card so buttons line up across a row. ?>
+			<?php if ( ! empty( $o['watch_button'] ) ) : ?><div class="xrv-watch"><button type="button" class="xrv-watch-btn" aria-label="<?php echo xrv_esc_attr( $watch_label ); ?>" data-tip="<?php echo xrv_esc_attr( $title_play_tip ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg><span><?php esc_html_e( 'Watch video', 'xroad-videos' ); ?></span></button></div><?php endif; ?>
 		</figcaption>
 	</figure>
 	<?php
@@ -2131,6 +2139,21 @@ function xrv_inline_css() {
 @media (hover:none){.xrv .xrv-title-play::after,.xrv .xrv-title-play::before{display:none}} /* touch: a tap just plays */
 @media (max-width:767.98px){.xrv .xrv-title-play{display:none}} /* phones: the poster is the play target (matches XRV_DESKTOP_MIN) */
 @media (forced-colors:active){.xrv .xrv-title-play::after{border:1px solid CanvasText}}
+/* 2.14.0: full-width "Watch video" button (watch_button). The card and its caption become columns and the
+   button takes the free space above it, so buttons line up across a row whatever the text length. */
+.xrv--watchbtn .xrv-grid--cols .xrv-card,.xrv--watchbtn .xrv-caro-track .xrv-card,.xrv--watchbtn .xrv-grid--shelf .xrv-card{display:flex;flex-direction:column}
+.xrv--watchbtn .xrv-grid--cols .xrv-cap,.xrv--watchbtn .xrv-caro-track .xrv-cap,.xrv--watchbtn .xrv-grid--shelf .xrv-cap{display:flex;flex-direction:column;flex:1 1 auto}
+.xrv-watch{margin-top:auto;padding:10px 0 2px}
+.xrv .xrv-watch-btn{position:relative;display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:44px;margin:0;padding:10px 14px;box-sizing:border-box;border:1px solid var(--xrv-border,#c4ccd6);border-radius:var(--xrv-watch-radius,5px);background:#fff;color:var(--xrv-primary,#013C60);font-family:inherit;font-size:13px;font-weight:700;line-height:1.2;letter-spacing:.1em;text-transform:uppercase;cursor:pointer;box-shadow:none;transition:background .15s ease,border-color .15s ease,color .15s ease}
+.xrv .xrv-watch-btn svg{width:18px;height:18px;flex:none;fill:currentColor}
+.xrv .xrv-watch-btn:hover,.xrv .xrv-watch-btn:focus-visible{background:var(--xrv-primary,#013C60);border-color:var(--xrv-primary,#013C60);color:#fff}
+.xrv .xrv-watch-btn:focus-visible{outline:3px solid var(--xrv-accent,#019AB3);outline-offset:2px}
+.xrv .xrv-watch-btn::after,.xrv .xrv-watch-btn::before{position:absolute;left:50%;transform:translateX(-50%);opacity:0;visibility:hidden;pointer-events:none;transition:opacity .12s ease,visibility 0s linear .12s;z-index:20}
+.xrv .xrv-watch-btn::after{content:attr(data-tip);bottom:calc(100% + 9px);width:max-content;max-width:210px;padding:7px 10px;border-radius:4px;background:#1a2332;color:#fff;font:400 12px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;letter-spacing:0;text-transform:none;text-align:center;white-space:normal;box-shadow:0 4px 14px rgba(0,0,0,.18)}
+.xrv .xrv-watch-btn::before{content:"";bottom:calc(100% + 3px);border:6px solid transparent;border-top-color:#1a2332;border-bottom:0}
+.xrv .xrv-watch-btn:hover::after,.xrv .xrv-watch-btn:hover::before,.xrv .xrv-watch-btn:focus-visible::after,.xrv .xrv-watch-btn:focus-visible::before{opacity:1;visibility:visible;transition-delay:.15s,0s}
+@media (hover:none){.xrv .xrv-watch-btn::after,.xrv .xrv-watch-btn::before{display:none}} /* touch: a tap just plays */
+@media (forced-colors:active){.xrv .xrv-watch-btn::after{border:1px solid CanvasText}}
 .xrv-date{display:block;margin:-2px 0 7px;font-size:12.5px;line-height:1.3;color:var(--xrv-date-color,var(--xrv-muted,#5a6573));font-variant-numeric:tabular-nums}
 /* Match the production carousel caption (13px / 1.3) and cap the blurb at ~5 lines so cards stay uniform. */
 .xrv-desc{font-size:13px;color:var(--xrv-desc,#4a5663);line-height:1.3;margin:0 0 9px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:5;line-clamp:5;overflow:hidden}
@@ -2651,7 +2674,7 @@ function xrv_inline_js() {
 			}
 			// 2.13.0: the play button beside a title plays exactly like the poster (same consent check). Once the
 			// poster has been swapped for an inline player there is nothing left to start.
-			var tp = e.target && e.target.closest ? e.target.closest('.xrv-title-play') : null;
+			var tp = e.target && e.target.closest ? e.target.closest('.xrv-title-play,.xrv-watch-btn') : null;
 			if(tp){
 				var tcard = tp.closest('.xrv-card'); if(!tcard) return;
 				var tfac = tcard.querySelector('.xrv-facade');
@@ -2911,6 +2934,7 @@ function xrv_register_block() {
 			'show_duration' => $str, 'subscribe_icon' => $str, 'lightbox_desc' => $str, 'lightbox_page_link' => $str,
 			'thumb_link' => $str, 'preconnect' => $str,
 			'title_play' => $str, // 2.13.0
+			'watch_button' => $str, // 2.14.0
 		),
 	) );
 }
@@ -2976,6 +3000,7 @@ function xrv_block_editor_js() {
 						pick('card_align', 'Text alignment', [ {label:'Automatic (grid left, carousel centred)', value:'auto'}, {label:'Left', value:'left'}, {label:'Centred', value:'center'} ]),
 						onOff('card_date', 'Upload date on cards', 'Show', 'Hide'),
 						onOff('title_play', 'Play button beside titles', 'Show', 'Hide'),
+						onOff('watch_button', '"Watch video" button on cards', 'Show', 'Hide', 'Full width, lined up across each row. Replaces the button beside titles.'),
 						onOff('show_duration', 'Duration badge', 'Show', 'Hide'),
 						el(TextControl, { label:'Trim descriptions to N characters', help:'Blank = site default, 0 = no trim. The lightbox keeps the full text.', type:'number', min:0, value:(a.desc_chars===undefined?'':a.desc_chars), onChange:f('desc_chars') }),
 						pick('subscribe_icon', 'Subscribe icon', [ {label:'YouTube red', value:'brand'}, {label:'Button text colour', value:'mono'} ]),
@@ -3490,7 +3515,7 @@ function xrv_render_single( $post_id, $playback = 'inline', $args = array() ) {
 <div<?php echo xrv_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_root_attrs ?>>
 	<?php echo xrv_head_assets_once(); ?>
 	<div class="xrv-grid" style="column-count:1">
-		<?php echo xrv_render_card( $r, $meta, ! empty( $args['watch'] ), array( 'title_play' => false ) + $o ); ?>
+		<?php echo xrv_render_card( $r, $meta, ! empty( $args['watch'] ), array( 'title_play' => false, 'watch_button' => false ) + $o ); ?>
 	</div>
 	<?php echo xrv_footer_js_once(); ?>
 </div>
@@ -3593,7 +3618,7 @@ function xrv_render_single_url( $url, $playback = 'inline', $poster_attr = '', $
 <div<?php echo xrv_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_root_attrs ?>>
 	<?php echo xrv_head_assets_once(); ?>
 	<div class="xrv-grid" style="column-count:1">
-		<?php echo xrv_render_card( $r, 'full', false, array( 'title_play' => false ) + $o ); ?>
+		<?php echo xrv_render_card( $r, 'full', false, array( 'title_play' => false, 'watch_button' => false ) + $o ); ?>
 	</div>
 	<?php echo xrv_footer_js_once(); ?>
 </div>
@@ -4368,6 +4393,7 @@ function xrv_settings_defaults() {
 		'card_align'         => 'auto',      // auto (grid left, carousel centred) | left | center
 		'card_date'          => 0,           // show the upload date on each card
 		'title_play'         => 0,           // 2.13.0: a small play button beside each card title (opens the player)
+		'watch_button'       => 0,           // 2.14.0: a full-width "Watch video" button at the bottom of each card (replaces title_play)
 		'desc_chars'         => 0,           // trim the visible card description to N characters (0 = no trim)
 		'show_duration'      => 1,           // duration badge on the poster
 		'subscribe_icon'     => 'brand',     // brand (red YouTube mark) | mono (button text colour, triangle cut out)
@@ -4450,6 +4476,7 @@ function xrv_sanitize_settings( $in ) {
 	$out['card_align']         = xrv_setting_enum( $in, 'card_align', array( 'auto', 'left', 'center' ), $d['card_align'] );
 	$out['card_date']          = xrv_setting_bool( $in, 'card_date', $d['card_date'] );
 	$out['title_play']         = xrv_setting_bool( $in, 'title_play', $d['title_play'] );
+	$out['watch_button']       = xrv_setting_bool( $in, 'watch_button', $d['watch_button'] );
 	$out['desc_chars']         = min( 2000, max( 0, (int) xrv_setting_str( $in, 'desc_chars', $d['desc_chars'] ) ) );
 	$out['show_duration']      = xrv_setting_bool( $in, 'show_duration', $d['show_duration'] );
 	$out['subscribe_icon']     = xrv_setting_enum( $in, 'subscribe_icon', array( 'brand', 'mono' ), $d['subscribe_icon'] );
@@ -5263,6 +5290,8 @@ function xrv_render_settings_page() {
 						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[card_date]" value="1" <?php checked( ! empty( $s['card_date'] ) ); ?>> <?php esc_html_e( 'Show the upload date under each title', 'xroad-videos' ); ?></label>
 						<input type="hidden" name="xrv_settings[title_play]" value="0">
 						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[title_play]" value="1" <?php checked( ! empty( $s['title_play'] ) ); ?>> <?php esc_html_e( 'Show a play button beside each title (the title stays a link to the video page)', 'xroad-videos' ); ?></label>
+						<input type="hidden" name="xrv_settings[watch_button]" value="0">
+						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[watch_button]" value="1" <?php checked( ! empty( $s['watch_button'] ) ); ?>> <?php esc_html_e( 'Show a full-width "Watch video" button at the bottom of each card (replaces the button beside the title)', 'xroad-videos' ); ?></label>
 						<input type="hidden" name="xrv_settings[show_duration]" value="0">
 						<label style="display:block"><input type="checkbox" name="xrv_settings[show_duration]" value="1" <?php checked( ! empty( $s['show_duration'] ) ); ?>> <?php esc_html_e( 'Show the running time on each poster', 'xroad-videos' ); ?></label>
 						<p class="description" style="max-width:760px"><?php esc_html_e( 'The date uses the video\'s upload date, or its post date when none is set, and shows with any Card text choice. Hiding the running time keeps the Shortest / Longest sort working.', 'xroad-videos' ); ?></p>
