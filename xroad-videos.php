@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.14.0
+ * Version:           2.15.0
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.14.0' );
+	define( 'XRV_VERSION', '2.15.0' );
 }
 
 /* =================================================================================================
@@ -79,14 +79,24 @@ function xrv_permalinks() {
 	return wp_parse_args( (array) get_option( 'xrv_permalinks', array() ), array(
 		'single'  => 'video',
 		'archive' => '',
+		'front'   => 1, // 2.15.0: 0 leaves the site's permalink front out of video URLs (/video/{slug}/, not /blog/video/{slug}/)
 	) );
 }
 
 /* 2.11.0: the site's permalink front ("blog" for /blog/%category%/%postname%/), without slashes.
- * Video URLs are built with_front, so the front is already part of every video URL. */
+ * Video URLs carry it unless the 'front' switch in xrv_permalinks is off (2.15.0): see xrv_video_front(). */
 function xrv_permalink_front() {
 	global $wp_rewrite;
 	return ( $wp_rewrite instanceof WP_Rewrite ) ? trim( (string) $wp_rewrite->front, '/' ) : '';
+}
+
+/* 2.15.0: the front VIDEO URLs really carry: the site's front, or '' when it is switched off for videos.
+ * $use overrides the stored switch (a planned change that has not been saved yet). */
+function xrv_video_front( $use = null ) {
+	if ( null === $use ) {
+		$use = xrv_permalinks()['front'];
+	}
+	return $use ? xrv_permalink_front() : '';
 }
 
 /* 2.11.0: sanitize one URL base the way 2.10.0 did (sanitize_title), but REJECT a base that repeats the
@@ -99,7 +109,7 @@ function xrv_sanitize_permalink_base( $raw, $fallback = '' ) {
 		$probe = strtolower( trim( $raw, "/ \t" ) );
 		if ( $probe === $front || 0 === strpos( $probe, $front . '/' ) ) {
 			/* translators: %s: the site's permalink front, e.g. "blog". */
-			return new WP_Error( 'xrv_base_has_front', sprintf( __( 'Enter the base without the permalink front: "%1$s" is added automatically (so "videos" gives /%1$s/videos/{slug}/).', 'xroad-videos' ), $front ) );
+			return new WP_Error( 'xrv_base_has_front', sprintf( __( 'Enter the base without the permalink front "%1$s": type "videos", not "%1$s/videos". Whether the front is part of video URLs is its own setting.', 'xroad-videos' ), $front ) );
 		}
 	}
 	$base = sanitize_title( $raw );
@@ -107,13 +117,14 @@ function xrv_sanitize_permalink_base( $raw, $fallback = '' ) {
 }
 
 /* 2.11.0: the ONE writer for the video URL structure (Settings form and WP-CLI). Returns the stored
- * array or a WP_Error; the option hooks below rebuild the rewrite rules whenever the value changes. */
-function xrv_set_permalinks( $single, $archive ) {
+ * array or a WP_Error; the option hooks below rebuild the rewrite rules whenever the value changes.
+ * 2.15.0: $front is 1 or 0 (keep or leave out the site's permalink front); null keeps the stored value. */
+function xrv_set_permalinks( $single, $archive, $front = null ) {
 	$s = xrv_sanitize_permalink_base( $single, 'video' );
 	if ( is_wp_error( $s ) ) { return $s; }
 	$a = xrv_sanitize_permalink_base( $archive, '' );
 	if ( is_wp_error( $a ) ) { return $a; }
-	$new = array( 'single' => $s, 'archive' => $a );
+	$new = array( 'single' => $s, 'archive' => $a, 'front' => ( null === $front ? xrv_permalinks()['front'] : $front ) ? 1 : 0 );
 	update_option( 'xrv_permalinks', $new );
 	return $new;
 }
@@ -154,7 +165,7 @@ function xrv_register_data_model() {
 		'has_archive'   => ( '' !== $pl['archive'] ) ? $pl['archive'] : false, // optional collection archive (admin-selected, write-once)
 		'show_in_rest'  => true,
 		'menu_icon'     => 'dashicons-video-alt3',
-		'rewrite'       => array( 'slug' => $pl['single'] ),  // single-post base (admin-selected, write-once)
+		'rewrite'       => array( 'slug' => $pl['single'], 'with_front' => (bool) $pl['front'] ),  // single-post base (admin-selected, write-once); with_front also governs the archive
 		// A video is defined entirely by its meta (URL, poster, taxonomy), not post body — so we drop
 		// 'editor' to collapse the screen to a single title field + the Video Details box. The front-end
 		// single page is built from meta by xrv_single_content(), so no post_content is needed.
@@ -322,8 +333,10 @@ function xrv_lock_urls_handler() {
 		$single  = isset( $_POST['xrv_single'] ) ? wp_unslash( $_POST['xrv_single'] ) : '';
 		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized by xrv_set_permalinks()
 		$archive = isset( $_POST['xrv_archive'] ) ? wp_unslash( $_POST['xrv_archive'] ) : '';
+		// 2.15.0: the front checkbox only exists on a site that has a front; without its marker, keep the stored value.
+		$front   = isset( $_POST['xrv_front_shown'] ) ? ( empty( $_POST['xrv_no_front'] ) ? 1 : 0 ) : null;
 		$fired   = did_action( 'add_option_xrv_permalinks' ) + did_action( 'update_option_xrv_permalinks' );
-		$result  = xrv_set_permalinks( $single, $archive );
+		$result  = xrv_set_permalinks( $single, $archive, $front );
 		if ( is_wp_error( $result ) ) {
 			$args = array(
 				'xrv_urls' => 'err',
@@ -342,12 +355,12 @@ function xrv_lock_urls_handler() {
 	exit;
 }
 
-/* 2.11.0: the full public address for a video base, permalink front included (video URLs are built
- * with_front), e.g. xrv_video_base_url( 'videos', 'example-video' ) gives
+/* 2.11.0: the full public address for a video base, permalink front included (unless it is switched off
+ * for videos, 2.15.0), e.g. xrv_video_base_url( 'videos', 'example-video' ) gives
  * https://example.org/blog/videos/example-video/ on an /blog/%category%/%postname%/ site.
  * An empty $slug gives the base itself (the archive URL); an empty $base too gives home plus the front. */
 function xrv_video_base_url( $base, $slug = '' ) {
-	$parts = array( xrv_permalink_front(), trim( (string) $base, '/' ), trim( (string) $slug, '/' ) );
+	$parts = array( xrv_video_front(), trim( (string) $base, '/' ), trim( (string) $slug, '/' ) );
 	$path  = implode( '/', array_filter( $parts, 'strlen' ) );
 	return home_url( user_trailingslashit( '/' . $path ) );
 }
@@ -5494,17 +5507,17 @@ function xrv_render_settings_page() {
 		<?php
 		// Video URLs — write-once permalink structure (its own form; not a Settings-API save).
 		$pl = xrv_permalinks();
-		// 2.11.0: every example is the FULL address with the permalink front (video URLs are built with_front,
-		// so /blog/%category%/%postname%/ puts them at /blog/{base}/{slug}/). The result notice is
+		// 2.11.0: every example is the FULL address, with the permalink front unless it is switched off (2.15.0;
+		// by default /blog/%category%/%postname%/ puts them at /blog/{base}/{slug}/). The result notice is
 		// picked from fixed text by a whitelisted code; nothing from the query string is ever printed.
 		$urls_front = xrv_permalink_front();
-		$urls_root  = xrv_video_base_url( '' ); // home plus the front, e.g. https://example.org/blog/
+		$urls_root  = xrv_video_base_url( '' ); // home plus the front in use, e.g. https://example.org/blog/
 		$urls_tail  = ( '/' === substr( user_trailingslashit( 'x' ), -1 ) ) ? '/' : '';
 		$urls_state = isset( $_GET['xrv_urls'] ) ? sanitize_key( wp_unslash( $_GET['xrv_urls'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only
 		$urls_code  = isset( $_GET['xrv_code'] ) ? sanitize_key( wp_unslash( $_GET['xrv_code'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only
 		$urls_errors = array(
 			/* translators: 1: the permalink front, e.g. "blog". 2: an example full video URL. */
-			'base_has_front' => sprintf( __( 'Not saved. Enter the base without the permalink front: "%1$s" comes from Settings > Permalinks and is added automatically, so "videos" gives %2$s', 'xroad-videos' ), $urls_front, xrv_video_base_url( 'videos', 'example-video' ) ),
+			'base_has_front' => sprintf( __( 'Not saved. Enter the base without the permalink front "%1$s", which has its own setting below. With the current setting, "videos" gives %2$s', 'xroad-videos' ), $urls_front, xrv_video_base_url( 'videos', 'example-video' ) ),
 			'invalid'        => __( 'Not saved. That URL base could not be used, so nothing was changed.', 'xroad-videos' ),
 		);
 		$urls_notice = '';
@@ -5525,7 +5538,9 @@ function xrv_render_settings_page() {
 			<p class="description" style="margin:0;padding-bottom:4px"><?php
 				printf(
 					/* translators: 1: the permalink front, e.g. "blog". 2: link to Settings > Permalinks. */
-					esc_html__( 'The /%1$s/ part of every video URL comes from %2$s (your post permalink structure) and is added automatically. Type only the base below, never "%1$s/videos".', 'xroad-videos' ),
+					$pl['front']
+						? esc_html__( 'The /%1$s/ part of every video URL comes from %2$s (your post permalink structure) and is added automatically. Type only the base below, never "%1$s/videos". To drop it from videos only, use the setting below.', 'xroad-videos' )
+						: esc_html__( 'Video URLs leave out the /%1$s/ that %2$s puts in front of your posts. Your posts keep it.', 'xroad-videos' ),
 					esc_html( $urls_front ),
 					'<a href="' . esc_url( admin_url( 'options-permalink.php' ) ) . '">' . esc_html__( 'Settings > Permalinks', 'xroad-videos' ) . '</a>'
 				); // phpcs:ignore WordPress.Security.EscapeOutput -- format and arguments escaped individually
@@ -5557,6 +5572,18 @@ function xrv_render_settings_page() {
 						<td><code><?php echo esc_html( $urls_root ); ?></code> <input type="text" id="xrv-archive" name="xrv_archive" value="<?php echo esc_attr( $pl['archive'] ); ?>" style="width:200px" placeholder="(none)"> <code>/</code>
 						<p class="description"><?php esc_html_e( 'Optional archive listing every video, e.g.', 'xroad-videos' ); ?> <code>videos</code> &rarr; <code><?php echo esc_html( xrv_video_base_url( 'videos' ) ); ?></code>. <?php esc_html_e( 'Blank = videos via shortcode/block only.', 'xroad-videos' ); ?></p></td>
 					</tr>
+					<?php if ( '' !== $urls_front ) : ?>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'Permalink front', 'xroad-videos' ); ?></th>
+						<td><input type="hidden" name="xrv_front_shown" value="1">
+						<label><input type="checkbox" id="xrv-no-front" name="xrv_no_front" value="1"<?php checked( ! $pl['front'] ); ?>> <?php
+							/* translators: %s: the permalink front, e.g. "blog". */
+							echo esc_html( sprintf( __( 'Leave /%s/ out of video URLs', 'xroad-videos' ), $urls_front ) ); ?></label>
+						<p class="description"><?php
+							/* translators: 1: a video URL without the front. 2: the same URL with it. */
+							printf( esc_html__( 'Ticked: %1$s. Unticked: %2$s. Videos only: posts and pages keep their addresses. This moves every video URL, so add 301 redirects from the old ones.', 'xroad-videos' ), '<code>' . esc_html( user_trailingslashit( '/' . $pl['single'] . '/my-clip' ) ) . '</code>', '<code>' . esc_html( user_trailingslashit( '/' . $urls_front . '/' . $pl['single'] . '/my-clip' ) ) . '</code>' ); ?></p></td>
+					</tr>
+					<?php endif; ?>
 					<tr>
 						<th scope="row">Confirm</th>
 						<td><label><input type="checkbox" name="xrv_confirm" value="1"> I have run the two-part test (organic traffic + inbound links) for any base already in use, or this is a fresh setup with no published video URLs yet.</label></td>
@@ -6452,8 +6479,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		return ( '' === $prov ? 'youtube' : $prov ) . ':' . $id;
 	}
 
-	/** The URL a video with this slug has (or would have) under the given single base: home + front + base + slug. */
-	function xrv_cli_video_url( $slug, $base = null ) {
+	/** The URL a video with this slug has (or would have) under the given single base: home + front + base + slug.
+	 * 2.15.0: $use_front overrides the stored front switch, for a planned change. */
+	function xrv_cli_video_url( $slug, $base = null, $use_front = null ) {
 		if ( null === $base ) {
 			$pl   = xrv_permalinks();
 			$base = $pl['single'];
@@ -6461,7 +6489,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		if ( '' === (string) get_option( 'permalink_structure' ) ) {
 			return add_query_arg( 'xroad_video', $slug, home_url( '/' ) );
 		}
-		$front = xrv_permalink_front();
+		$front = xrv_video_front( $use_front );
 		$path  = trim( ( '' !== $front ? $front . '/' : '' ) . $base . '/' . $slug, '/' );
 		return home_url( user_trailingslashit( '/' . $path ) );
 	}
@@ -8001,7 +8029,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 					}
 				}
 				if ( ! is_wp_error( $s ) && ! is_wp_error( $a ) ) {
-					$plan['permalinks'] = array( 'single' => $s, 'archive' => $a );
+					// 2.15.0: a manifest written before the front switch existed keeps the site's current value.
+					$f = array_key_exists( 'front', $m['permalinks'] ) ? $m['permalinks']['front'] : $cur['front'];
+					$plan['permalinks'] = array( 'single' => $s, 'archive' => $a, 'front' => $f ? 1 : 0 );
 				}
 			}
 		}
@@ -8035,11 +8065,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12k. Apply: what a new video base would shadow, and dedicated URLs vs the new permalink ---- */
 
 	/** Report for a base change. Returns array( lines, shadow (count), differ (count), equal (count) ). */
-	function xrv_cli_permalink_report( $single, $archive ) {
+	function xrv_cli_permalink_report( $single, $archive, $use_front = null ) {
 		global $wpdb, $wp_rewrite;
 		$lines  = array();
 		$shadow = 0;
-		$front  = xrv_permalink_front();
+		$front  = xrv_video_front( $use_front );
 		$bases  = array( 'single' => $single );
 		if ( '' !== (string) $archive ) {
 			$bases['archive'] = $archive;
@@ -8064,7 +8094,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 			$terms = get_terms( array( 'slug' => $base, 'hide_empty' => false, 'taxonomy' => array_values( get_taxonomies( array( 'public' => true ) ) ) ) );
 			foreach ( is_wp_error( $terms ) ? array() : (array) $terms as $t ) {
-				if ( 'category' === $t->taxonomy && false !== strpos( (string) get_option( 'permalink_structure' ), '%category%' ) ) {
+				if ( 'category' === $t->taxonomy && $front === xrv_permalink_front() && false !== strpos( (string) get_option( 'permalink_structure' ), '%category%' ) ) {
 					$shadow++;
 					$posts   = get_posts( array( 'category' => $t->term_id, 'numberposts' => 5, 'post_status' => 'publish', 'fields' => 'ids' ) );
 					$lines[] = sprintf( '  SHADOW: category "%s" (%d post(s)): its posts live at /%s/<postname>/; XRV takes one of those addresses only for a published video that has been handed it (no dedicated URL at that address), and every other post keeps serving', html_entity_decode( $t->name, ENT_QUOTES, 'UTF-8' ), $t->count, $path );
@@ -8092,7 +8122,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		$differ = array();
 		$equal  = array();
 		foreach ( (array) $rows as $r ) {
-			$new = xrv_cli_video_url( $r->post_name, $single );
+			$new = xrv_cli_video_url( $r->post_name, $single, $use_front );
 			$row = sprintf( '    post %d: %s  (new permalink %s)', $r->ID, $r->url, $new );
 			if ( untrailingslashit( (string) $r->url ) === untrailingslashit( $new ) ) {
 				$equal[] = $row;
@@ -8152,14 +8182,14 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		if ( null !== $plan['permalinks'] ) {
 			$cur   = xrv_permalinks();
 			$diffs = array();
-			foreach ( array( 'single', 'archive' ) as $k ) {
+			foreach ( array( 'single', 'archive', 'front' ) as $k ) {
 				if ( (string) $cur[ $k ] !== (string) $plan['permalinks'][ $k ] ) {
 					$diffs[] = array( 'field' => 'permalinks.' . $k, 'before' => $cur[ $k ], 'after' => $plan['permalinks'][ $k ] );
 				}
 			}
 			$entry = array( 'key' => 'permalinks', 'status' => $diffs ? ( $dry ? 'would-update' : 'updated' ) : 'skipped', 'message' => $diffs ? ( $dry ? 'video URL base would change' : 'video URL base changed; rewrite rules rebuilt' ) : 'unchanged', 'diffs' => $diffs );
 			if ( $diffs && ! $dry ) {
-				$r = xrv_set_permalinks( $plan['permalinks']['single'], $plan['permalinks']['archive'] );
+				$r = xrv_set_permalinks( $plan['permalinks']['single'], $plan['permalinks']['archive'], $plan['permalinks']['front'] );
 				if ( is_wp_error( $r ) ) {
 					$entry['status']  = 'failed';
 					$entry['message'] = $r->get_error_message();
@@ -8614,7 +8644,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * ## OPTIONS
 		 *
 		 * <manifest>
-		 * : Manifest JSON: {"settings":{},"permalinks":{"single":"","archive":""},"collections":[{"slug","title","layout","orderby","videos":["youtube:ID"]}],"videos":[{"provider","id","status","post_date","menu_order","meta":{"watch_page","dedicated_url"}}]}.
+		 * : Manifest JSON: {"settings":{},"permalinks":{"single":"","archive":"","front":1},"collections":[{"slug","title","layout","orderby","videos":["youtube:ID"]}],"videos":[{"provider","id","status","post_date","menu_order","meta":{"watch_page","dedicated_url"}}]}.
 		 *
 		 * [--sections=<list>]
 		 * : Comma-separated: settings, collections, permalinks, videos. Default: settings,collections.
@@ -8665,8 +8695,8 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 			$report = null;
 			$cur    = xrv_permalinks();
-			if ( null !== $plan['permalinks'] && ( $cur['single'] !== $plan['permalinks']['single'] || $cur['archive'] !== $plan['permalinks']['archive'] ) ) {
-				$report = xrv_cli_permalink_report( $plan['permalinks']['single'], $plan['permalinks']['archive'] );
+			if ( null !== $plan['permalinks'] && ( $cur['single'] !== $plan['permalinks']['single'] || $cur['archive'] !== $plan['permalinks']['archive'] || (int) $cur['front'] !== $plan['permalinks']['front'] ) ) {
+				$report = xrv_cli_permalink_report( $plan['permalinks']['single'], $plan['permalinks']['archive'], $plan['permalinks']['front'] );
 				WP_CLI::log( sprintf( 'URL base change report (%d shadow finding(s)):', $report['shadow'] ) );
 				foreach ( $report['lines'] as $line ) {
 					WP_CLI::log( '  ' . $line );

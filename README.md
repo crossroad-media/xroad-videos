@@ -211,6 +211,13 @@ Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag r
 
 ## Changelog
 
+### 2.15.0
+
+Settings, routing and WP-CLI. Nothing changes until the new setting is used.
+
+- **Video URLs without the permalink front** (Settings > Video URLs, "Leave /blog/ out of video URLs", off by default). On a site whose posts live under `/blog/`, WordPress puts the same prefix on video URLs. Tick this and videos move to `/video/{slug}/` while posts and pages keep their addresses; the collection archive follows the same setting. It appears only on sites that have a permalink front, and sits behind the same confirmation box as the base. Like any address change, it needs 301 redirects from the old video URLs.
+- **WP-CLI.** The manifest's `permalinks` section takes `"front": 0` or `1`. Manifests without the key keep the site's current value, and `--confirm-urls` is still required.
+
 ### 2.14.0
 
 Front end, settings and block.

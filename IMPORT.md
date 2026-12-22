@@ -192,7 +192,7 @@ wp xrv apply manifest.json --user=admin
 wp xrv apply manifest.json --sections=permalinks,videos --confirm-urls --user=admin
 ```
 
-A manifest has four sections: `settings` (never the API key), `permalinks`, `collections` (slug, title, layout, order and an ordered `provider:id` list) and `videos` (provider, ID, slug, status, date, Order and meta, with site-relative URLs).
+A manifest has four sections: `settings` (never the API key), `permalinks` (`single`, `archive` and, from 2.15.0, `front`: `0` leaves the site's permalink front out of video URLs), `collections` (slug, title, layout, order and an ordered `provider:id` list) and `videos` (provider, ID, slug, status, date, Order and meta, with site-relative URLs).
 
 - `apply` defaults to `--sections=settings,collections`. **Permalinks are applied only when named and confirmed** with `--confirm-urls`; first the command lists everything the new base would shadow (a page, post, category or rewrite rule already at that address) and every dedicated URL that will no longer match.
 - `apply` validates every section first and writes nothing if any record is invalid. Before changing anything it writes a **pre-image** to its log: the raw settings and permalinks, each collection and video it touches, and the channel-sync schedule.
