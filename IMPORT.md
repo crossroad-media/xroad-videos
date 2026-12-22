@@ -247,6 +247,8 @@ A move from another video plugin, rehearsed on staging first. Every step has its
    `wp xrv list --state=old` shows what is left. Switch **Dedicated URL redirect** back to 301 when no temporary redirects remain.
 7. **Then** turn on channel sync, as draft or publish.
 
+**Moving to new addresses instead** (say `/blog/videos/{slug}/` to `/video/{slug}/`, with `"front": 0` from 2.15.0): step 5 sets the new base, and every video keeps redirecting to its old page. Hand over in step 6, and only then add 301 redirects from the old addresses. Added earlier, they loop with the dedicated URLs. To undo, remove the redirects first, then roll back the handover.
+
 Two traps:
 
 - **Don't use Quick Edit on imported drafts.** For a draft, Quick Edit can reset the date to the moment of the edit and the original publish date is lost. Use the full editor or `apply`.
