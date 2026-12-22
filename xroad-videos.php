@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.13.1
+ * Version:           2.13.4
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.13.1' );
+	define( 'XRV_VERSION', '2.13.4' );
 }
 
 /* =================================================================================================
@@ -2398,6 +2398,13 @@ function xrv_inline_js() {
 		var n = window.navigator || {};
 		return /Apple/.test(n.vendor || '') || /Mobi|Android/.test(n.userAgent || '');
 	}
+	// 2.13.3: phones and tablets (iPadOS reports itself as a Mac, so touch points tell it apart). Their YouTube
+	// player has no volume control and iOS ignores unmute requests from the page, so a muted start could never
+	// get its sound back there. On these devices XRV never mutes; if sound is blocked, YouTube's play button stays.
+	function xrvIsTouchDevice(){
+		var n = window.navigator || {};
+		return /iPhone|iPad|iPod|Mobi|Android/.test(n.userAgent || '') || (/Mac/.test(n.platform || '') && (n.maxTouchPoints || 0) > 1);
+	}
 	var xrvYTWaiting = null;
 	function xrvLoadYTApi(cb){
 		if(window.YT && window.YT.Player){ setTimeout(function(){ cb(true); }, 0); return; }
@@ -2445,13 +2452,34 @@ function xrv_inline_js() {
 			box.appendChild(slot);
 			xrvLoadYTApi(function(ok){
 				if(!box.isConnected) return; // closed or swiped away before the API arrived
-				function plain(){ box.innerHTML = ''; box.appendChild(xrvIframe(provider, id, hash, title, isShort)); }
+				// 2.13.3: only desktop browsers may start muted, because their player has a volume button to bring the
+				// sound back. Phones and tablets keep the sound and, if it is blocked, show YouTube's play button.
+				var canMute = !xrvIsTouchDevice();
+				function plain(){ var f = xrvIframe(provider, id, hash, title, isShort); if(canMute){ f.src += '&mute=1'; } box.innerHTML = ''; box.appendChild(f); }
 				if(!ok){ plain(); return; }
 				var vars = { autoplay:1, playsinline:1, rel:0, modestbranding:1 };
 				if(isShort){ vars.loop = 1; vars.playlist = id; }
+				// 2.13.2: playVideo() runs after the API and player have loaded, so the tap no longer counts as a
+				// user gesture and iPhone Safari (and some Android browsers) refuse to play with sound, leaving
+				// YouTube's own play button for a second tap. On desktop, start muted instead: the video starts on
+				// the first tap and the visitor turns the sound on with YouTube's volume control. Browsers that
+				// allow sound keep it. 2.13.3: phones and tablets never take the muted path (see canMute).
+				var started = false, rescued = false, tries = 0;
+				function rescue(p){
+					if(!canMute || started || rescued || !p || !box.isConnected) return;
+					var st = -1; try { st = p.getPlayerState(); } catch(e){}
+					if(st === 1){ started = true; return; }                                 // playing with sound
+					if(st === 3 && ++tries < 4){ setTimeout(function(){ rescue(p); }, 1000); return; } // still buffering
+					rescued = true;
+					try { p.mute(); p.playVideo(); } catch(e){}
+				}
 				try {
 					new window.YT.Player(slot, { host:'https://www.youtube-nocookie.com', videoId:id, width:'100%', height:'100%', playerVars:vars,
-						events:{ onReady:function(ev){ try { ev.target.playVideo(); } catch(e){} } } });
+						events:{
+							onReady:function(ev){ var p = ev.target; try { p.playVideo(); } catch(e){} setTimeout(function(){ rescue(p); }, 1200); },
+							onStateChange:function(ev){ if(ev.data === 1){ started = true; } },
+							onAutoplayBlocked:function(ev){ if(!canMute) return; rescued = true; try { ev.target.mute(); ev.target.playVideo(); } catch(e){} } // YouTube's own "blocked" signal
+						} });
 					var f = box.querySelector('iframe'); if(f){ f.title = title || 'Video player'; }
 				} catch(e){ plain(); }
 			});
@@ -2507,8 +2535,30 @@ function xrv_inline_js() {
 			if(document.querySelector('script#cookieyes, script[src*="cdn-cookieyes.com"]')) return false; // banner present, no answer yet
 			return null;
 		}
+		// 2.13.4: a "Load video" yes counts for the whole site (every gallery, every page) for 180 days. Only the
+		// visitor's own answer is stored, and only once they give it (keeping a record of consent needs no consent).
+		// Any new choice in the cookie banner forgets it, so withdrawing is as easy as agreeing.
+		var XRV_YES_KEY = 'xrvVideoConsent', XRV_YES_DAYS = 180;
+		function rememberedYes(){
+			if(window.__xrvVideoYes) return true; // storage blocked: still counts for this page
+			try { var t = parseInt(localStorage.getItem(XRV_YES_KEY), 10); if(t && Date.now() - t < XRV_YES_DAYS * 864e5) return true; } catch(e){}
+			return false;
+		}
+		function rememberYes(){ window.__xrvVideoYes = true; try { localStorage.setItem(XRV_YES_KEY, String(Date.now())); } catch(e){} }
+		if(!window.__xrvYesReset){
+			// CookieYes also sends this event on every page load until the visitor answers the banner, so only an
+			// update that follows a click or key press inside the banner counts as a new choice.
+			window.__xrvYesReset = true;
+			var bannerTap = 0;
+			document.addEventListener('click', function(e){ if(e.target && e.target.closest && e.target.closest('[data-cky-tag], [class*="cky-"]')){ bannerTap = Date.now(); } }, true);
+			document.addEventListener('cookieyes_consent_update', function(){
+				if(Date.now() - bannerTap > 3000) return;
+				window.__xrvVideoYes = false; try { localStorage.removeItem(XRV_YES_KEY); } catch(e){}
+			});
+		}
 		function consentRequiredNow(){
 			if(consentMode === 'off') return false;
+			if(rememberedYes()) return false;
 			if(consentMode === 'strict') return true;
 			if(consentMode === 'cmp'){ var granted = cmpConsent(); if(granted !== null) return !granted; } // no banner: Global below
 			return ROOT.dataset.consentRequired !== '0'; // geo: unknown/'1' => required (fail-safe)
@@ -2594,7 +2644,8 @@ function xrv_inline_js() {
 			if(go){
 				var gc = go.closest('.xrv-card'); if(!gc) return;
 				gc.dataset.xrvConsented = '1';
-				closeOverlay(gc);
+				rememberYes();
+				Array.prototype.forEach.call(document.querySelectorAll('.xrv-consent'), function(o){ if(o.parentNode){ o.parentNode.removeChild(o); } }); // any other open prompt on the page
 				playCard(gc, gc.querySelector('.xrv-facade'));
 				return;
 			}

@@ -210,6 +210,24 @@ Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag r
 
 ## Changelog
 
+### 2.13.4
+
+Front end.
+
+- **One "Load video" counts for the whole site.** When the privacy prompt shows and the visitor chooses "Load video", every other video on the page and across the site now plays without asking again, for 180 days. Before, the yes covered only the one card. XRV stores only the visitor's own answer (a timestamp under `xrvVideoConsent` in the browser's local storage), and only after they give it. A new choice made in the cookie banner (CookieYes) clears it, so the prompt returns and withdrawing stays as easy as agreeing. CookieYes also sends its update event on every page load until the visitor answers the banner, so XRV clears the yes only when the update follows a click inside the banner. If the browser blocks storage, the yes still counts for the rest of the page.
+
+### 2.13.3
+
+Front end.
+
+- **Phones and tablets keep the sound.** The 2.13.2 muted start left iPhone visitors with no way to turn the sound on: YouTube's embedded player on iPhone and iPad has no volume control, and iOS ignores unmute requests from the page. The muted start now applies to desktop browsers only, where YouTube's volume button brings the sound back. On phones and tablets (including iPadOS, which reports itself as a Mac) XRV never mutes. If the browser blocks playback with sound, YouTube's own play button stays, so the visitor taps it once more and the video plays with sound. Android browsers that allow sound still start on the first tap.
+
+### 2.13.2
+
+Front end.
+
+- **YouTube starts on the first tap on iPhone, even when sound is blocked.** 2.13.1 starts the player once YouTube's player API has loaded, but by then the tap no longer counts as a user action, so iPhone Safari and some Android browsers still refused to play with sound and left YouTube's play button for a second tap. When the browser blocks it (YouTube's `onAutoplayBlocked` event, or the player still not playing about a second after it is ready), XRV now starts the video muted, which every browser allows inline. The visitor turns the sound on with YouTube's volume control. Browsers that allow sound keep it. If the API cannot load, the plain-embed fallback on these browsers also starts muted.
+
 ### 2.13.1
 
 Front end.
