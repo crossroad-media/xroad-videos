@@ -96,6 +96,8 @@ Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `d
 | `card_meta` | `full` | Text under each poster: `full` (description + tags), `compact` (description), or `title`. |
 | `card_align` | `auto` | `auto` (grids left, carousels centred), `left`, or `center`. Title, date, description and tags follow it. |
 | `card_date` | `false` | `true` shows the upload date (or the post date) under each title as `<time datetime>`; format with the `xrv_card_date_format` filter. |
+| `title_play` | `false` | `true` adds a play button beside each card title, at 768px and wider. It opens the same player as the poster, with the same consent rules; the title stays a link to the video page. Never shown on a watch page. |
+| `watch_button` | `false` | `true` adds a full-width "Watch video" button at the bottom of each card, at every screen size. Buttons line up across a row. It opens the same player as the poster, with the same consent rules, and replaces the `title_play` button; the title stays a link to the video page. Corner radius: `--xrv-watch-radius`. Never shown on a watch page. |
 | `desc_chars` | `0` | Trim the visible card description to N characters at a word boundary with "…" (0 = no trim). The lightbox keeps the full text. Screen-reader users also hear only the trimmed text on the card. |
 | `show_duration` | `true` | `false` hides the running-time badge (the duration sort still works). |
 | `hover_style` | `zoom` | `zoom`, `dim` (darkens the poster), or `none`. Also used on keyboard focus; reduced-motion visitors get no zoom or fade. |
@@ -108,7 +110,7 @@ Booleans accept `true` / `false` (also `1` / `0`, `yes` / `no`, `on` / `off`).
 
 | Attribute | Default | What it does |
 |---|---|---|
-| `consent_notice` | `off` | `geo` = **Global** (opt-in prompt for EU/UK/EEA/CH; one-click + facade elsewhere, including US / CCPA), `strict` = **Strict GDPR** (opt-in prompt for everyone), `off` = **Facade only** (no prompt). See [Privacy, consent & GDPR](#privacy-consent--gdpr). Watch pages and `[xroad-video]` embeds follow the site setting. |
+| `consent_notice` | `off` | `geo` = **Global** (opt-in prompt for EU/UK/EEA/CH; one-click + facade elsewhere, including US / CCPA), `cmp` = **Follow the cookie banner** (CookieYes; Global when no banner is found), `strict` = **Strict GDPR** (opt-in prompt for everyone), `off` = **Facade only** (no prompt). See [Privacy, consent & GDPR](#privacy-consent--gdpr). Watch pages and `[xroad-video]` embeds follow the site setting. |
 | `consent_text` | built-in | Body text of the consent prompt. |
 | `consent_button` | `Load video` | Accept-button label. |
 | `consent_decline` | `No thanks` | Decline-button label. |
@@ -180,6 +182,7 @@ On top of that baseline, the **Consent mode** (Settings → Videos → Settings,
 | Mode | `consent_notice` | What the visitor gets | Pre-click contact with the host |
 |---|---|---|---|
 | **Global** *(recommended)* | `geo` | EU/UK/EEA/CH visitors get the opt-in "Load video" prompt; everyone else (including US / CCPA) plays in one click | **none** (with Warm-up on hover turned on: none for prompted visitors, a hover connection for others) |
+| **Follow the cookie banner** | `cmp` | one click when the visitor has granted every category in `consent_categories` (default `functional`) in the site's CookieYes banner; the opt-in prompt, with a link back to the banner's settings, when they declined or have not answered. No banner on the page: same as Global | **none** (with Warm-up on hover turned on: a hover connection only after consent) |
 | **Strict GDPR** | `strict` | opt-in prompt for **every** visitor, worldwide | **none** for anyone |
 | **Facade only** | `off` | no prompt or notice | **none** (with Warm-up on hover turned on: a hover connection, no data or cookies) |
 
@@ -207,6 +210,77 @@ On play, the plugin pushes to `window.dataLayer`:
 Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag reading those data-layer variables. Because the facade never refreshes the page, it avoids the attribution corruption that page-refresh consent workarounds cause.
 
 ## Changelog
+
+### 2.15.1
+
+Front end.
+
+- **No 4-second black screen when the cookie banner blocks YouTube's script.** On Safari and phone browsers XRV fetches YouTube's player API on the click. When optional cookies are off, CookieYes and similar managers disable that script without any error event, so a visitor who had just chosen "Load video" waited out XRV's 4-second timeout. XRV now sees that the script was disabled and uses the plain embed at once. The banner's block is respected: the API is not loaded another way.
+- **The poster stays visible while YouTube loads.** The player area shows the card's own thumbnail, already on the page, until YouTube draws its player. Before, it was black.
+
+### 2.15.0
+
+Settings, routing and WP-CLI. Nothing changes until the new setting is used.
+
+- **Video URLs without the permalink front** (Settings > Video URLs, "Leave /blog/ out of video URLs", off by default). On a site whose posts live under `/blog/`, WordPress puts the same prefix on video URLs. Tick this and videos move to `/video/{slug}/` while posts and pages keep their addresses; the collection archive follows the same setting. It appears only on sites that have a permalink front, and sits behind the same confirmation box as the base. Like any address change, it needs 301 redirects from the old video URLs.
+- **WP-CLI.** The manifest's `permalinks` section takes `"front": 0` or `1`. Manifests without the key keep the site's current value, and `--confirm-urls` is still required.
+
+### 2.14.0
+
+Front end, settings and block.
+
+- **"Watch video" button on cards** (`watch_button`, Settings > Card extras, off by default). A full-width outlined button pinned to the bottom of each card, so the buttons line up across a row whatever the length of the title or description. It fills with the primary colour on hover and keyboard focus, and a tooltip says what happens. It opens the same player as the poster, behind the same consent prompt, on every screen size. The accessible name is "Watch video: {title}". The title stays a real link to the video's page. When it is on, the smaller `title_play` button is not shown.
+
+### 2.13.4
+
+Front end.
+
+- **One "Load video" counts for the whole site.** When the privacy prompt shows and the visitor chooses "Load video", every other video on the page and across the site now plays without asking again, for 180 days. Before, the yes covered only the one card. XRV stores only the visitor's own answer (a timestamp under `xrvVideoConsent` in the browser's local storage), and only after they give it. A new choice made in the cookie banner (CookieYes) clears it, so the prompt returns and withdrawing stays as easy as agreeing. CookieYes also sends its update event on every page load until the visitor answers the banner, so XRV clears the yes only when the update follows a click inside the banner. If the browser blocks storage, the yes still counts for the rest of the page.
+
+### 2.13.3
+
+Front end.
+
+- **Phones and tablets keep the sound.** The 2.13.2 muted start left iPhone visitors with no way to turn the sound on: YouTube's embedded player on iPhone and iPad has no volume control, and iOS ignores unmute requests from the page. The muted start now applies to desktop browsers only, where YouTube's volume button brings the sound back. On phones and tablets (including iPadOS, which reports itself as a Mac) XRV never mutes. If the browser blocks playback with sound, YouTube's own play button stays, so the visitor taps it once more and the video plays with sound. Android browsers that allow sound still start on the first tap.
+
+### 2.13.2
+
+Front end.
+
+- **YouTube starts on the first tap on iPhone, even when sound is blocked.** 2.13.1 starts the player once YouTube's player API has loaded, but by then the tap no longer counts as a user action, so iPhone Safari and some Android browsers still refused to play with sound and left YouTube's play button for a second tap. When the browser blocks it (YouTube's `onAutoplayBlocked` event, or the player still not playing about a second after it is ready), XRV now starts the video muted, which every browser allows inline. The visitor turns the sound on with YouTube's volume control. Browsers that allow sound keep it. If the API cannot load, the plain-embed fallback on these browsers also starts muted.
+
+### 2.13.1
+
+Front end.
+
+- **YouTube starts on the first tap in Safari and on phones.** Safari (iPhone, iPad and Mac) and most phone browsers ignore `autoplay=1` on a player created after the click, so the visitor also had to tap YouTube's own play button. On those browsers XRV now creates the player with YouTube's player API, still on youtube-nocookie.com, and starts it as soon as it is ready. The API script (`www.youtube.com/iframe_api`) is fetched on the click, never before. If it cannot load within 4 seconds, for example because a cookie banner blocks youtube.com scripts, the plain embed is used as before. Chrome, Edge and Firefox on desktop are unchanged.
+
+### 2.13.0
+
+Front end, the edit screen and WP-CLI.
+
+- **Play button beside titles** (`title_play`, Settings > Card extras, off by default). A small icon after each card title, a window with a play mark, opens the same player as the poster, behind the same consent prompt. On hover or keyboard focus a plain-language tooltip says what happens ("Play this video in a pop-up window. You stay on this page."); the accessible name is "Play {title} in a pop-up player". The title stays a real link to the video's page. The button shows only at 768px and up, because on phones the poster is the play target, and never on a watch page.
+- **Featured carousel on phones shows one card at a time.** At 560px and below each card now fills the strip, so there's no slice of the next card. The arrows and dots stay visible, so it's clear there are more. A swipe moves the active dot, and the arrows and dots scroll the strip. Before, phones showed 84% of a card plus part of the next, with no arrows or dots.
+- **Search matches the start of a word.** Each typed word must match the beginning of a word in the title, description, terms or speakers, in any order. So "mary" finds Mary but not "primary", and "vig" no longer matches "Navigating". The index is now lowercased with multibyte rules, to match the browser's `toLowerCase()`.
+- **One video at a time when playing in place.** With inline playback, including phones under "Lightbox on desktop, inline on mobile", starting a video puts any other playing video back to its poster, which stops its sound. The same happens when the playing card is swiped out of the featured carousel or hidden by a search or filter. Before, a video swiped out of view kept playing.
+- **Speakers field.** Each video gets an optional comma-separated **Speakers** field in the edit screen (`_xrv_speakers`). It is part of the search index and not shown on the card. `wp xrv import` reads `speakers` (a string or a list), `wp xrv export` writes it, and `wp xrv apply` patches it (`null` or `""` removes it). An apply rollback restores it.
+
+### 2.12.1
+
+WP-CLI. Run logs can stay out of the web root for every command.
+
+- **`wp xrv export --log=<path>`.** Export now takes `--log` like import, apply, handover and collection set. Before, it rejected the flag ("unknown --log parameter") and always wrote to `wp-content/xrv-runs/`.
+- **`wp xrv rollback --log=<path>`.** Rollback takes `--log` too. Without it, the rollback's log now goes in the same folder as the log it undoes, instead of always `wp-content/xrv-runs/`.
+- Why it matters: `wp-content/xrv-runs/` carries a deny-all `.htaccess`, which Nginx ignores. On an Nginx host a log there can be fetched by anyone who knows its name, so keep logs outside the web root with `--log`.
+
+### 2.12.0
+
+Front-end and Settings. A new consent mode; the other three modes are unchanged.
+
+- **Follow the cookie banner.** Consent mode `cmp` uses the visitor's choice in the site's CookieYes banner instead of their region. When every category in the new **Banner categories** setting (`consent_categories`, default `functional`) is granted, a video plays in one click anywhere; when the visitor declined or has not answered, they get the "Load video" prompt, now with a **Cookie settings** link that reopens the banner. Before, Global mode prompted EU visitors who had already accepted and played in one click for US visitors who had declined.
+- **Read at each click.** XRV reads `getCkyConsent()`, or the `cookieyes-consent` cookie before the banner script is ready, so a choice changed in the banner applies to the next click with no reload. Nothing is written to the banner or to browser storage.
+- **No banner, no change.** On a page without CookieYes the mode behaves exactly like Global (region endpoint, same prompt rules). With a banner present, the region call and its sessionStorage flag are skipped.
+- Still no request to any video host before a click, in every mode and every consent state. The page HTML is the same for every visitor, so page caches are unaffected.
 
 ### 2.11.3
 

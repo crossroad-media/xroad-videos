@@ -130,7 +130,7 @@ Run every command with the global `--user=<admin>` flag. Writes are capability-g
 ### Shared behaviour
 
 - **`--dry-run`** on every command prints per-field diffs (field, before, after) and writes nothing except a run log marked as a dry run.
-- **Run log.** Every run writes a JSON log, rewritten after each record, to `wp-content/xrv-runs/` (or `--log=<path>`). The file name ends in 16 random hex characters. Logs hold before-images of everything a run changed, so `wp xrv rollback` can undo it. The folder gets an `index.php` and a deny-all `.htaccess`, but Nginx hosts ignore `.htaccess`: download the logs you need and delete the folder once the migration is final. The YouTube API key is never written to a log.
+- **Run log.** Every run writes a JSON log, rewritten after each record, to `wp-content/xrv-runs/` (or `--log=<path>`, which every command takes from 2.12.1; a rollback without it writes beside the log it undoes). The file name ends in 16 random hex characters. Logs hold before-images of everything a run changed, so `wp xrv rollback` can undo it. The folder gets an `index.php` and a deny-all `.htaccess`, but Nginx hosts ignore `.htaccess`: download the logs you need and delete the folder once the migration is final. The YouTube API key is never written to a log.
 - **One writer at a time.** Imports, applies, rollbacks and channel sync share one lock. A run that finds it held prints who holds it and stops. A lock with no heartbeat for 15 minutes (a killed SSH session) is taken over by the next run.
 - **Resumable.** Hosts such as WP Engine drop an idle SSH session after 10 minutes. `--max-seconds=<n>` (default 420) stops cleanly between records, writes the log and prints the exact command that resumes the run. Every record prints a progress line, so the session is never idle. `--limit=<n>` processes at most n records per invocation.
 - **Crash-safe inserts.** An intent entry is written to the log before each insert, and every created post is stamped with the run id (`_xrv_run_id`), so `--resume` and `rollback` find a post even when the process died between creating it and logging it.
@@ -166,6 +166,7 @@ The file is a JSON array of records (or `{"videos": [...]}`). Formats are strict
 | `watch_page` | `true` / `false` (also `"1"` / `"0"`, `"yes"` / `"no"`). |
 | `dedicated_url` | A site-relative path (`/old-page/`, resolved against the site address) or an absolute `http(s)` URL. The video's own address redirects there. `null` or `""` removes it. |
 | `description` (or `desc`) | Text; percent signs, backslashes and brackets are kept. |
+| `speakers` | 2.13.0. Names, as `"A, B"` or `["A","B"]`. Searchable in the gallery, not shown. `""` removes them. |
 | `upload` | `YYYY-MM-DD`, a real calendar date. |
 | `published_at` | ISO 8601 with a zone, e.g. `2025-03-04T18:30:00Z`. Stored in UTC; it breaks ties in the newest / oldest order. |
 | `duration` | ISO 8601, e.g. `PT58M46S` (not `58:46`). |
@@ -191,12 +192,12 @@ wp xrv apply manifest.json --user=admin
 wp xrv apply manifest.json --sections=permalinks,videos --confirm-urls --user=admin
 ```
 
-A manifest has four sections: `settings` (never the API key), `permalinks`, `collections` (slug, title, layout, order and an ordered `provider:id` list) and `videos` (provider, ID, slug, status, date, Order and meta, with site-relative URLs).
+A manifest has four sections: `settings` (never the API key), `permalinks` (`single`, `archive` and, from 2.15.0, `front`: `0` leaves the site's permalink front out of video URLs), `collections` (slug, title, layout, order and an ordered `provider:id` list) and `videos` (provider, ID, slug, status, date, Order and meta, with site-relative URLs).
 
 - `apply` defaults to `--sections=settings,collections`. **Permalinks are applied only when named and confirmed** with `--confirm-urls`; first the command lists everything the new base would shadow (a page, post, category or rewrite rule already at that address) and every dedicated URL that will no longer match.
 - `apply` validates every section first and writes nothing if any record is invalid. Before changing anything it writes a **pre-image** to its log: the raw settings and permalinks, each collection and video it touches, and the channel-sync schedule.
 - Settings are merged onto the current ones and sanitized; `sync_*` keys are never touched unless you pass `--include-sync`.
-- The `videos` section patches only status, `dedicated_url` (including removal), `watch_page`, Order and date.
+- The `videos` section patches only status, `dedicated_url` (including removal), `watch_page`, Order, date and (2.13.0) `speakers` (`null` or `""` removes them).
 - One run applies settings, then permalinks (the rewrite rules are rebuilt at once), then videos, then collections, then flushes the object cache (and WP Engine's caches when present). Because it is one process, there is no moment where the new address exists but the old redirect still points away.
 
 ### Handing addresses over: `wp xrv handover` and `wp xrv list` (2.11.1)
@@ -228,6 +229,7 @@ wp xrv rollback wp-content/xrv-runs/xrv-import-<stamp>-<hex>.json --dry-run --us
 - **Handover log:** gives each address back exactly as it was before the run (and purges caches).
 - **Import or collection log:** force-deletes (never trashes) the posts the run created and the poster files it imported for them; reused posters are never deleted. A created video whose status has changed since the run is kept unless `--force`. Updated videos get every changed field back. Term counts are recounted.
 - **Apply log:** an exact restore of the pre-image (options written raw, permalinks restored and rewrite rules rebuilt, the sync schedule restored). It refuses when something changed after the apply, unless `--force`.
+- **Its own log** goes to `--log=<path>`, or by default into the same folder as the log being rolled back (2.12.1).
 
 ## 9. Staging to production
 
@@ -244,6 +246,8 @@ A move from another video plugin, rehearsed on staging first. Every step has its
 
    `wp xrv list --state=old` shows what is left. Switch **Dedicated URL redirect** back to 301 when no temporary redirects remain.
 7. **Then** turn on channel sync, as draft or publish.
+
+**Moving to new addresses instead** (say `/blog/videos/{slug}/` to `/video/{slug}/`, with `"front": 0` from 2.15.0): step 5 sets the new base, and every video keeps redirecting to its old page. Hand over in step 6, and only then add 301 redirects from the old addresses. Added earlier, they loop with the dedicated URLs. To undo, remove the redirects first, then roll back the handover.
 
 Two traps:
 
