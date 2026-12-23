@@ -211,6 +211,13 @@ Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag r
 
 ## Changelog
 
+### 2.15.1
+
+Front end.
+
+- **No 4-second black screen when the cookie banner blocks YouTube's script.** On Safari and phone browsers XRV fetches YouTube's player API on the click. When optional cookies are off, CookieYes and similar managers disable that script without any error event, so a visitor who had just chosen "Load video" waited out XRV's 4-second timeout. XRV now sees that the script was disabled and uses the plain embed at once. The banner's block is respected: the API is not loaded another way.
+- **The poster stays visible while YouTube loads.** The player area shows the card's own thumbnail, already on the page, until YouTube draws its player. Before, it was black.
+
 ### 2.15.0
 
 Settings, routing and WP-CLI. Nothing changes until the new setting is used.

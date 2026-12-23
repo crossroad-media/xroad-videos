@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.15.0
+ * Version:           2.15.1
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.15.0' );
+	define( 'XRV_VERSION', '2.15.1' );
 }
 
 /* =================================================================================================
@@ -2117,7 +2117,7 @@ function xrv_inline_css() {
 .xrv-facade:hover .xrv-play__bg{fill:var(--xrv-play-hover,var(--xrv-action,#007A53));fill-opacity:1}
 .xrv-dur{position:absolute;right:8px;bottom:8px;background:rgba(10,22,34,.85);color:#fff;font-size:12px;font-weight:600;line-height:1;padding:4px 6px;border-radius:3px;font-variant-numeric:tabular-nums}
 .xrv-iframe,.xrv-video{display:block;width:100%;aspect-ratio:16/9;border:0;border-radius:var(--xrv-radius,6px)}
-.xrv-ytapi{position:relative;overflow:hidden;background:#000}.xrv-ytapi iframe,.xrv-ytapi>div{position:absolute;inset:0;width:100%;height:100%;border:0}
+.xrv-ytapi{position:relative;overflow:hidden;background:#000}.xrv .xrv-ytapi iframe,.xrv-modal__frame .xrv-ytapi iframe{background:transparent}.xrv-ytapi iframe,.xrv-ytapi>div{position:absolute;inset:0;width:100%;height:100%;border:0}
 .xrv-video{background:#000;object-fit:contain}
 .xrv-cap{padding:12px 2px 0}
 .xrv-consent-note{font-size:11.5px;color:var(--xrv-muted,#5a6573);line-height:1.4;margin:7px 0 0}
@@ -2442,6 +2442,12 @@ function xrv_inline_js() {
 		return /iPhone|iPad|iPod|Mobi|Android/.test(n.userAgent || '') || (/Mac/.test(n.platform || '') && (n.maxTouchPoints || 0) > 1);
 	}
 	var xrvYTWaiting = null;
+	// 2.15.1: a cookie manager that has optional cookies switched off (CookieYes and others) neuters the script by
+	// changing its type or removing its src. No load or error event ever fires, so without this check the visitor
+	// watches an empty player until the timeout below.
+	function xrvScriptBlocked(s){
+		return !s.src || !!(s.type && !/^(?:(?:text|application)\/(?:x-)?javascript|module)$/i.test(s.type));
+	}
 	function xrvLoadYTApi(cb){
 		if(window.YT && window.YT.Player){ setTimeout(function(){ cb(true); }, 0); return; }
 		if(xrvYTWaiting){ xrvYTWaiting.push(cb); return; }
@@ -2459,7 +2465,9 @@ function xrv_inline_js() {
 		s.src = 'https://www.youtube.com/iframe_api'; s.async = true;
 		s.onerror = finish;
 		(document.head || document.documentElement).appendChild(s);
-		setTimeout(finish, 4000); // slow or blocked: fall back to the plain embed
+		// After this task, so a manager that works through a MutationObserver has had its turn and the player is on the page.
+		setTimeout(function(){ if(!finished && xrvScriptBlocked(s)){ if(s.parentNode){ s.parentNode.removeChild(s); } finish(); } }, 0);
+		setTimeout(finish, 4000); // slow: fall back to the plain embed
 	}
 	function xrvIframe(provider, id, hash, title, isShort){
 		var iframe = document.createElement('iframe');
@@ -2653,6 +2661,11 @@ function xrv_inline_js() {
 			var titleLink = card.querySelector('.xrv-title-link');
 			var info = { title:title, isShort:short, when:(card.getAttribute('data-when') || ''), desc:(card.getAttribute('data-desc') || ''), details:lbDetails, descMode:lbDesc, pageUrl:((lbLink && titleLink) ? titleLink.href : ''), i18n:i18n };
 			var node = xrvEmbedNode(provider, id, hash, title, short);
+			// 2.15.1: show the card's own poster (already on the page, so no new request) until YouTube paints its
+			// player, instead of a black box. YouTube only: other hosts' players can be see-through around the video.
+			var poster = card.querySelector('.xrv-thumb');
+			var posterUrl = (provider === 'youtube' && poster) ? (poster.currentSrc || poster.src || '') : '';
+			if(posterUrl){ node.style.background = '#000 url("' + posterUrl.replace(/["\\\n]/g, encodeURIComponent) + '") center/cover no-repeat'; }
 			if(effectivePlayback() === 'inline'){
 				xrvStopInline();
 				var frame = (btn && btn.closest) ? (btn.closest('.xrv-frame') || btn.parentNode) : card.querySelector('.xrv-frame');
