@@ -13,7 +13,7 @@
  *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
  *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
  *                     By Crossroad Media.
- * Version:           2.15.1
+ * Version:           2.16.0
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -61,7 +61,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.15.1' );
+	define( 'XRV_VERSION', '2.16.0' );
 }
 
 /* =================================================================================================
@@ -984,6 +984,9 @@ function xrv_display_opts( $a ) {
 		return array_key_exists( $k, $a ) ? $a[ $k ] : ( isset( $d[ $k ] ) ? $d[ $k ] : '' );
 	};
 	$privacy = is_scalar( $g( 'privacy_url' ) ) ? trim( (string) $g( 'privacy_url' ) ) : '';
+	$cta_url   = is_scalar( $g( 'cta_url' ) ) ? esc_url_raw( trim( (string) $g( 'cta_url' ) ) ) : '';
+	$cta_label = is_scalar( $g( 'cta_label' ) ) ? trim( (string) $g( 'cta_label' ) ) : '';
+	$cta_when  = xrv_att_enum( $g( 'cta_when' ), array( 'off', 'below', 'end', 'both' ), 'off' );
 	return array(
 		'playback'        => xrv_att_enum( $g( 'playback' ), array( 'inline', 'lightbox', 'lightbox-desktop', 'lightbox-mobile' ), 'lightbox' ),
 		'lb_details'      => xrv_att_on( $g( 'lightbox_details' ) ),
@@ -1007,6 +1010,10 @@ function xrv_display_opts( $a ) {
 		'thumb_link'      => xrv_att_enum( $g( 'thumb_link' ), array( 'none', 'watch' ), 'none' ),
 		'orderby'         => xrv_att_enum( $g( 'orderby' ), array( 'curated', 'newest', 'oldest', 'title' ), 'curated' ),
 		'preconnect'      => xrv_att_on( $g( 'preconnect' ) ),
+		'track_progress'  => xrv_att_on( $g( 'track_progress' ) ),
+		'cta_when'        => ( '' !== $cta_url && '' !== $cta_label ) ? $cta_when : 'off', // needs both the words and the link
+		'cta_label'       => $cta_label,
+		'cta_url'         => $cta_url,
 		'desc_mode'       => 'plain',
 	);
 }
@@ -1041,13 +1048,20 @@ function xrv_root_attrs( $o, $classes = array(), $data = array() ) {
 		$attrs['data-consent-cats'] = $o['consent_cats'];
 		$attrs['data-i18n-cmp']     = __( 'Cookie settings', 'xroad-videos' );
 	}
+	// 2.16.0: printed only when the feature is on, so a gallery that uses neither keeps its 2.15.1 markup.
+	if ( ! empty( $o['track_progress'] ) ) { $attrs['data-track'] = '1'; }
+	if ( in_array( $o['cta_when'], array( 'end', 'both' ), true ) ) {
+		$attrs['data-cta-url']    = $o['cta_url'];
+		$attrs['data-cta-label']  = $o['cta_label'];
+		$attrs['data-i18n-again'] = __( 'Watch again', 'xroad-videos' );
+	}
 	if ( 'geo' === $o['consent'] || 'cmp' === $o['consent'] ) { // cmp uses the region answer only when no banner is found
 		$attrs['data-region-url'] = rest_url( 'xrv/v1/region' );
 	}
 	$out = ' class="' . esc_attr( implode( ' ', $cls ) ) . '"';
 	foreach ( $attrs as $k => $v ) {
 		$v    = (string) $v;
-		$out .= ' ' . $k . '="' . ( in_array( $k, array( 'data-privacy', 'data-region-url' ), true ) ? esc_url( $v ) : xrv_esc_attr( $v ) ) . '"';
+		$out .= ' ' . $k . '="' . ( in_array( $k, array( 'data-privacy', 'data-region-url', 'data-cta-url' ), true ) ? esc_url( $v ) : xrv_esc_attr( $v ) ) . '"';
 	}
 	return $out;
 }
@@ -1234,6 +1248,11 @@ function xrv_render( $atts = array() ) {
 		'lightbox_page_link' => $s['lightbox_page_link'], // "Open video page" link in the lightbox caption (1/0)
 		'thumb_link'         => $s['thumb_link'],         // none | watch: the poster is also a link to the video's page
 		'preconnect'         => $s['preconnect'],         // warm up the video host on hover / focus (1/0)
+		// 2.16.0
+		'track_progress'     => $s['track_progress'],     // video_progress / video_complete dataLayer events (1/0)
+		'cta_when'           => $s['cta_when'],           // off | below | end | both ("below" only applies to a video's own page)
+		'cta_label'          => $s['cta_label'],
+		'cta_url'            => $s['cta_url'],
 	), $atts, 'xroad-videos' );
 
 	// 2.11.0: every display option normalised once; the card, the carousel and the root read only $o.
@@ -1871,18 +1890,23 @@ function xrv_jsonld_script( $graph ) {
  *     nodes with startOffset / endOffset / a deep-linked url. Drives Google's key-moments rich result.
  * ------------------------------------------------------------------------------------------------- */
 function xrv_parse_chapters( $text, $content_url ) {
+	return xrv_chapter_clips( xrv_chapter_starts( $text ), $content_url );
+}
+/** Typed chapters as [ [ 'start' => seconds, 'name' => label ], … ]. Lines without a leading time are ignored. */
+function xrv_chapter_starts( $text ) {
 	$starts = array();
 	foreach ( preg_split( '/\r\n|\r|\n/', (string) $text ) as $line ) {
-		$line = trim( $line );
-		if ( $line === '' ) {
-			continue;
-		}
-		if ( preg_match( '/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s+(.+)$/', $line, $m ) ) {
-			$h = $m[1] !== '' ? (int) $m[1] : 0;
-			$start = ( $h * 3600 ) + ( (int) $m[2] * 60 ) + (int) $m[3];
-			$starts[] = array( 'start' => $start, 'name' => trim( $m[4] ) );
+		if ( preg_match( '/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s+(.+)$/', trim( $line ), $m ) ) {
+			$starts[] = array( 'start' => xrv_hms_seconds( $m ), 'name' => trim( $m[4] ) );
 		}
 	}
+	return $starts;
+}
+/** Seconds from a match whose groups 1-3 are hours (may be empty), minutes and seconds. */
+function xrv_hms_seconds( $m ) {
+	return ( (int) $m[1] * 3600 ) + ( (int) $m[2] * 60 ) + (int) $m[3];
+}
+function xrv_chapter_clips( $starts, $content_url ) {
 	$clips = array();
 	$n = count( $starts );
 	for ( $i = 0; $i < $n; $i++ ) {
@@ -1897,6 +1921,71 @@ function xrv_parse_chapters( $text, $content_url ) {
 		$clips[] = $clip;
 	}
 	return $clips;
+}
+
+/**
+ * 2.16.0: chapters found in a description, by YouTube's own rule: the list starts at 0:00, has at least three
+ * entries and runs in time order. Anything looser (one time mentioned in a sentence, a schedule of event
+ * times) is not a chapter list and returns array(). Accepts "0:00 Intro", "0:00 - Intro", "(0:00) Intro" and
+ * bulleted lines. $duration (seconds, 0 = unknown) rejects a list that runs past the end of the video.
+ */
+function xrv_description_chapters( $desc, $duration = 0 ) {
+	$starts = array();
+	foreach ( preg_split( '/\r\n|\r|\n/', (string) $desc ) as $line ) {
+		if ( ! preg_match( '/^[\s\-*•▶►]*[\[(]?(?:(\d{1,2}):)?(\d{1,2}):([0-5]\d)[\])]?(?!\d)[\s\-–—:|.]*(.+)$/u', $line, $m ) ) {
+			continue;
+		}
+		$name = trim( $m[4] );
+		if ( ! preg_match( '/[\p{L}\p{N}]/u', $name ) ) { continue; }
+		$at = xrv_hms_seconds( $m );
+		if ( ! $starts && 0 !== $at ) { continue; } // the list has not begun yet
+		if ( $starts && $at <= $starts[ count( $starts ) - 1 ]['start'] ) { return array(); }
+		$starts[] = array( 'start' => $at, 'name' => $name );
+	}
+	$n = count( $starts );
+	if ( $n < 3 || ( $duration > 0 && $starts[ $n - 1 ]['start'] >= $duration ) ) {
+		return array();
+	}
+	return $starts;
+}
+
+/** 2.16.0: the chapters of one video: the ones typed in the editor, else (chapters_auto) the description's. */
+function xrv_video_chapters( $post_id ) {
+	$starts = xrv_chapter_starts( get_post_meta( $post_id, '_xrv_chapters', true ) );
+	$s      = xrv_get_settings();
+	if ( ! $starts && ! empty( $s['chapters_auto'] ) ) {
+		$starts = xrv_description_chapters(
+			(string) get_post_meta( $post_id, '_xrv_description', true ),
+			xrv_iso_to_seconds( (string) get_post_meta( $post_id, '_xrv_duration_iso', true ) )
+		);
+	}
+	return $starts;
+}
+
+/**
+ * 2.16.0 (watch_chapters): the chapter list under the player on a video's own page. Each chapter is a real
+ * link to this page with ?t=SECONDS, so it can be shared, opened in a new tab and matched to the Clip markup;
+ * the script plays or seeks in place. Hosts XRV cannot seek get the same list as plain text.
+ */
+function xrv_chapters_html( $post_id, $provider ) {
+	$starts = xrv_video_chapters( $post_id );
+	if ( ! $starts ) { return ''; }
+	$link = in_array( $provider, array( 'youtube', 'vimeo', 'file' ), true );
+	$page = (string) get_permalink( $post_id );
+	$out  = '<nav class="xrv-chapters" aria-label="' . esc_attr__( 'Video chapters', 'xroad-videos' ) . '"><p class="xrv-chapters__title">' . esc_html__( 'Chapters', 'xroad-videos' ) . '</p><ol>';
+	foreach ( $starts as $c ) {
+		$at    = (int) $c['start'];
+		$clock = $at >= 3600 ? sprintf( '%d:%02d:%02d', intdiv( $at, 3600 ), intdiv( $at % 3600, 60 ), $at % 60 ) : sprintf( '%d:%02d', intdiv( $at, 60 ), $at % 60 );
+		$inner = '<span class="xrv-chapters__at">' . esc_html( $clock ) . '</span> <span>' . xrv_esc_html( $c['name'] ) . '</span>';
+		$out  .= '<li>' . ( $link ? '<a href="' . esc_url( add_query_arg( 't', $at, $page ) ) . '" data-xrv-t="' . $at . '">' . $inner . '</a>' : $inner ) . '</li>';
+	}
+	return $out . '</ol></nav>';
+}
+
+/** 2.16.0: the call to action under the player on a video's own page (cta_when = below | both). */
+function xrv_cta_html( $o ) {
+	if ( ! in_array( $o['cta_when'], array( 'below', 'both' ), true ) ) { return ''; }
+	return '<p class="xrv-cta-row"><a class="xrv-cta" href="' . esc_url( $o['cta_url'] ) . '">' . xrv_esc_html( $o['cta_label'] ) . '</a></p>';
 }
 
 /* -------------------------------------------------------------------------------------------------
@@ -1923,7 +2012,6 @@ function xrv_single_video_schema( $post_id ) {
 	$thumb  = (int) get_post_meta( $post_id, '_xrv_local_thumb_id', true );
 	$source = (string) get_post_meta( $post_id, '_xrv_source_url', true );
 	$transcript = (string) get_post_meta( $post_id, '_xrv_transcript', true );
-	$chapters   = (string) get_post_meta( $post_id, '_xrv_chapters', true );
 
 	$content_url = $source !== '' ? $source : xrv_watch_url( $vid, $provider );
 	$page        = get_permalink( $post_id );
@@ -1956,7 +2044,10 @@ function xrv_single_video_schema( $post_id ) {
 	if ( $transcript !== '' ) {
 		$node['transcript'] = $transcript;
 	}
-	$clips = xrv_parse_chapters( $chapters, $content_url );
+	// 2.16.0: with the chapter list on the page, each Clip points at this page (?t=), which plays from there.
+	$settings = xrv_get_settings();
+	$on_page  = ! empty( $settings['watch_chapters'] ) && in_array( $provider, array( 'youtube', 'vimeo', 'file' ), true );
+	$clips    = xrv_chapter_clips( xrv_video_chapters( $post_id ), $on_page ? $page : $content_url );
 	if ( $clips ) {
 		$node['hasPart'] = $clips;
 	}
@@ -2271,6 +2362,24 @@ function xrv_inline_css() {
 .xrv-modal__desc.is-open,.xrv-modal__desc--full{-webkit-line-clamp:unset;display:block;overflow:visible}
 .xrv-modal__page{display:inline-block;margin-top:7px;font-size:13px;font-weight:600;color:var(--xrv-link,#017A8E);text-decoration:underline;text-underline-offset:2px}
 .xrv-modal__page:focus-visible{outline:2px solid var(--xrv-accent,#019AB3);outline-offset:2px}
+.xrv-end{position:absolute;inset:0;display:flex;flex-wrap:wrap;align-items:center;align-content:center;justify-content:center;gap:12px;padding:18px;background:rgba(10,22,34,.88);border-radius:var(--xrv-radius,6px);line-height:1.4;z-index:4}
+.xrv-cta,.xrv-end .xrv-end__again{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 22px;box-sizing:border-box;border-radius:5px;font-family:inherit;font-size:15px;font-weight:var(--xrv-button-weight,600);text-align:center;cursor:pointer}
+.xrv-cta{background:var(--xrv-action,#007A53);color:#fff !important;text-decoration:none !important}
+.xrv-cta:hover{background:var(--xrv-primary,#013C60)}
+.xrv-end .xrv-end__again{background:transparent;color:#fff;border:1px solid rgba(255,255,255,.6)}
+.xrv-end .xrv-end__again:hover{border-color:#fff}
+.xrv-cta:focus-visible,.xrv-end__again:focus-visible{outline:3px solid var(--xrv-accent,#019AB3);outline-offset:2px}
+.xrv .xrv-cta-row{margin:0 0 20px}
+.xrv .xrv-chapters{margin:0 0 24px;font-size:14px;line-height:1.4}
+.xrv-chapters__title{margin:0 0 6px;font-weight:700;color:var(--xrv-primary,#013C60)}
+.xrv-chapters ol{list-style:none;margin:0;padding:0}
+.xrv-chapters li{margin:0;padding:0;border-top:1px solid var(--xrv-border,#c4ccd6)}
+.xrv-chapters li,.xrv-chapters a{display:flex;gap:12px}
+.xrv-chapters a,.xrv-chapters li>.xrv-chapters__at,.xrv-chapters li>.xrv-chapters__at+span{padding:9px 4px}
+.xrv-chapters a{flex:1;color:var(--xrv-link,#017A8E);text-decoration:none}
+.xrv-chapters a:hover{text-decoration:underline}
+.xrv-chapters a:focus-visible{outline:3px solid var(--xrv-accent,#019AB3);outline-offset:2px}
+.xrv-chapters__at{flex:none;min-width:4ch;font-variant-numeric:tabular-nums;font-weight:600}
 .xrv-modal__more{display:flex;align-items:center;justify-content:center;gap:6px;width:100%;margin-top:12px;padding:8px 12px;font-family:inherit;font-size:13px;font-weight:600;color:var(--xrv-primary,#16263a);background:#f3f4f5;border:0;border-radius:8px;cursor:pointer}
 .xrv-modal__more:hover{background:#eceef0}
 .xrv-modal__more:focus-visible{outline:2px solid var(--xrv-accent,#019AB3);outline-offset:2px}
@@ -2405,6 +2514,7 @@ function xrv_inline_js() {
 		m.classList.remove('xrv-modal--has-caption');
 		document.body.classList.remove('xrv-modal-open');
 		var frame = m.querySelector('.xrv-modal__frame'); if(frame) frame.innerHTML = ''; // stop playback
+		if(xrvLive && !xrvLive.node.isConnected) xrvLive = null;
 		var cap = m.querySelector('.xrv-modal__caption'); if(cap){ cap.parentNode.removeChild(cap); }
 		if(xrvLastFocus && xrvLastFocus.focus){ xrvLastFocus.focus(); }
 	}
@@ -2469,18 +2579,95 @@ function xrv_inline_js() {
 		setTimeout(function(){ if(!finished && xrvScriptBlocked(s)){ if(s.parentNode){ s.parentNode.removeChild(s); } finish(); } }, 0);
 		setTimeout(finish, 4000); // slow: fall back to the plain embed
 	}
-	function xrvIframe(provider, id, hash, title, isShort){
+	// ---- 2.16.0: watch events, seeking and the end card, for one player at a time (XRV only ever plays one) ----
+	// YouTube and Vimeo report the position through postMessage, so no extra script is loaded; a self-hosted
+	// file uses its own media events. Nothing here runs unless the gallery asks for it (see playCard).
+	var XRV_HOSTS = { youtube:'https://www.youtube-nocookie.com', vimeo:'https://player.vimeo.com' };
+	var xrvLive = null; // { node, provider, ready, last, secs, watched, sent, ended, onProgress, onEnd }
+	function xrvLiveFrame(l){ return l.node.tagName === 'IFRAME' ? l.node : l.node.querySelector('iframe'); }
+	function xrvPost(f, provider, msg){ try { f.contentWindow.postMessage(JSON.stringify(msg), XRV_HOSTS[provider]); } catch(e){} }
+	function xrvTick(l, at, dur){
+		if(dur > 0) l.dur = dur;
+		if(!(l.dur > 0) || typeof at !== 'number') return;
+		// Count seconds actually played, each once: a jump (chapter, scrub) moves the position but adds nothing.
+		var from = Math.floor(l.last), to = Math.floor(at), step = at - l.last;
+		if(step >= 0 && step < 3){ for(var s = from; s < to; s++){ if(!l.secs[s]){ l.secs[s] = 1; l.watched++; } } }
+		l.last = at;
+		if(step > 0) l.ended = false; // playing again after the end
+		var pct = Math.min(100, l.watched / Math.max(1, Math.floor(l.dur)) * 100);
+		[25, 50, 75].forEach(function(m){ if(pct >= m && !l.sent[m]){ l.sent[m] = 1; l.onProgress('video_progress', m, l.dur); } });
+	}
+	function xrvEnded(l){
+		if(l.ended) return;
+		l.ended = true;
+		if(!l.sent.end){ l.sent.end = 1; l.onProgress('video_complete', 100, l.dur || 0); }
+		l.onEnd();
+	}
+	function xrvWatch(l){
+		l.last = l.start || 0; l.secs = {}; l.watched = 0; l.sent = {}; l.ready = false; l.ended = false;
+		xrvLive = l;
+		if(l.provider === 'file'){
+			var v = l.node, mine = function(fn){ return function(){ if(xrvLive === l) fn(); }; };
+			v.addEventListener('loadedmetadata', mine(function(){ l.ready = true; if(l.start) v.currentTime = l.start; }));
+			v.addEventListener('timeupdate', mine(function(){ xrvTick(l, v.currentTime, v.duration); }));
+			v.addEventListener('ended', mine(function(){ xrvEnded(l); }));
+		}
+	}
+	function xrvSeek(l, at){
+		l.last = at;
+		if(l.provider === 'file'){ l.node.currentTime = at; var p = l.node.play(); if(p && p['catch']) p['catch'](function(){}); return; }
+		var f = xrvLiveFrame(l);
+		if(l.provider === 'vimeo'){ xrvPost(f, 'vimeo', { method:'setCurrentTime', value:at }); xrvPost(f, 'vimeo', { method:'play' }); return; }
+		xrvPost(f, 'youtube', { event:'command', func:'seekTo', args:[at, true] });
+		xrvPost(f, 'youtube', { event:'command', func:'playVideo', args:[] });
+	}
+	window.addEventListener('message', function(e){
+		var l = xrvLive; if(!l || e.origin !== XRV_HOSTS[l.provider]) return;
+		var f = xrvLiveFrame(l); if(!f || e.source !== f.contentWindow) return;
+		var d = e.data; if(typeof d === 'string'){ try { d = JSON.parse(d); } catch(err){ return; } }
+		if(!d || typeof d !== 'object') return;
+		if(l.provider === 'vimeo'){
+			if(d.event === 'ready'){ l.ready = true; ['timeupdate', 'ended'].forEach(function(n){ xrvPost(f, 'vimeo', { method:'addEventListener', value:n }); }); }
+			else if(d.event === 'timeupdate' && d.data){ xrvTick(l, d.data.seconds, d.data.duration); }
+			else if(d.event === 'ended'){ xrvEnded(l); }
+			return;
+		}
+		l.ready = true;
+		var i = d.info; if(!i || typeof i !== 'object') return;
+		// Position first, then state: the last update carries both.
+		if(typeof i.currentTime === 'number' || i.duration){ xrvTick(l, i.currentTime, i.duration); }
+		if(i.playerState === 0) xrvEnded(l);
+	});
+	// Ask YouTube's plain embed to report its position (its own API script does the same handshake).
+	function xrvListen(f){
+		var n = 0, ask = function(){
+			if(!f.isConnected || (xrvLive && xrvLive.ready) || ++n > 20) return;
+			xrvPost(f, 'youtube', { event:'listening', id:1, channel:'widget' });
+			setTimeout(ask, 250);
+		};
+		f.addEventListener('load', ask);
+	}
+
+	function xrvIframe(provider, id, hash, title, isShort, opt){
+		opt = opt || {};
 		var iframe = document.createElement('iframe');
 		iframe.className = 'xrv-iframe';
 		iframe.setAttribute('allowfullscreen', '');
 		iframe.allow = 'accelerometer; autoplay; encrypted-media; gyroscope; picture-in-picture';
 		iframe.title = title || 'Video player';
-		iframe.src = xrvEmbedSrc(provider, id, hash, isShort);
+		var src = xrvEmbedSrc(provider, id, hash, isShort);
+		if(provider === 'vimeo'){ if(opt.start) src += '#t=' + opt.start + 's'; }
+		else if((provider || 'youtube') === 'youtube'){
+			if(opt.start) src += '&start=' + opt.start;
+			if(opt.api){ src += '&enablejsapi=1&origin=' + encodeURIComponent(location.origin); xrvListen(iframe); }
+		}
+		iframe.src = src;
 		return iframe;
 	}
 	// Build the element injected on click: a <video> for self-hosted files, an <iframe> for every host
 	// (inside a sized box when the YouTube API starts it).
-	function xrvEmbedNode(provider, id, hash, title, isShort){
+	function xrvEmbedNode(provider, id, hash, title, isShort, opt){
+		opt = opt || {};
 		if(provider === 'file'){
 			var v = document.createElement('video');
 			v.className = 'xrv-video';
@@ -2499,10 +2686,11 @@ function xrv_inline_js() {
 				// 2.13.3: only desktop browsers may start muted, because their player has a volume button to bring the
 				// sound back. Phones and tablets keep the sound and, if it is blocked, show YouTube's play button.
 				var canMute = !xrvIsTouchDevice();
-				function plain(){ var f = xrvIframe(provider, id, hash, title, isShort); if(canMute){ f.src += '&mute=1'; } box.innerHTML = ''; box.appendChild(f); }
+				function plain(){ var f = xrvIframe(provider, id, hash, title, isShort, opt); if(canMute){ f.src += '&mute=1'; } box.innerHTML = ''; box.appendChild(f); }
 				if(!ok){ plain(); return; }
 				var vars = { autoplay:1, playsinline:1, rel:0, modestbranding:1 };
 				if(isShort){ vars.loop = 1; vars.playlist = id; }
+				if(opt.start){ vars.start = opt.start; }
 				// 2.13.2: playVideo() runs after the API and player have loaded, so the tap no longer counts as a
 				// user gesture and iPhone Safari (and some Android browsers) refuse to play with sound, leaving
 				// YouTube's own play button for a second tap. On desktop, start muted instead: the video starts on
@@ -2529,7 +2717,7 @@ function xrv_inline_js() {
 			});
 			return box;
 		}
-		return xrvIframe(provider, id, hash, title, isShort);
+		return xrvIframe(provider, id, hash, title, isShort, opt);
 	}
 
 	function initRoot(ROOT){
@@ -2647,11 +2835,31 @@ function xrv_inline_js() {
 		function xrvStopInline(){
 			var n = window.__xrvInlineNode; if(!n) return;
 			window.__xrvInlineNode = null;
+			if(xrvLive && xrvLive.node === n) xrvLive = null;
+			xrvDropEnd(n);
 			if(!n.parentNode) return;
 			if(n.__xrvFacade){ n.parentNode.replaceChild(n.__xrvFacade, n); } else { n.parentNode.removeChild(n); }
 		}
 
+		// 2.16.0: over a finished player, the site's call to action and a "Watch again" button.
+		var ctaUrl = ROOT.getAttribute('data-cta-url') || '', ctaLabel = ROOT.getAttribute('data-cta-label') || '';
+		var trackOn = ROOT.getAttribute('data-track') === '1';
+		var chapterNav = ROOT.querySelector('.xrv-chapters a[data-xrv-t]');
+		function xrvDropEnd(n){ if(n.__xrvEnd && n.__xrvEnd.parentNode){ n.__xrvEnd.parentNode.removeChild(n.__xrvEnd); } n.__xrvEnd = null; }
+		function showEnd(live, base){
+			var n = live.node; if(!ctaUrl || !n.parentNode || n.__xrvEnd) return;
+			var ov = document.createElement('div'); ov.className = 'xrv-end';
+			var a = document.createElement('a'); a.className = 'xrv-cta'; a.href = ctaUrl; a.textContent = ctaLabel;
+			a.addEventListener('click', function(){ window.dataLayer.push(xrvAssign({ event:'video_cta_click', video_cta_url:ctaUrl }, base)); });
+			var again = document.createElement('button'); again.type = 'button'; again.className = 'xrv-end__again'; again.textContent = ROOT.getAttribute('data-i18n-again') || 'Watch again';
+			again.addEventListener('click', function(){ xrvDropEnd(n); xrvSeek(live, 0); });
+			ov.appendChild(a); ov.appendChild(again);
+			n.__xrvEnd = ov; n.parentNode.appendChild(ov);
+		}
+		function xrvAssign(to, from){ for(var k in from){ if(Object.prototype.hasOwnProperty.call(from, k)) to[k] = from[k]; } return to; }
+
 		function playCard(card, btn){
+			var start = card.__xrvStart || 0, again = !!card.__xrvAgain; card.__xrvStart = 0; card.__xrvAgain = false;
 			var id = card.getAttribute('data-vid'); if(!id) return;
 			var provider = card.getAttribute('data-provider') || 'youtube';
 			var hash = card.getAttribute('data-hash') || '';
@@ -2660,7 +2868,8 @@ function xrv_inline_js() {
 			var short = !!card.dataset.short;
 			var titleLink = card.querySelector('.xrv-title-link');
 			var info = { title:title, isShort:short, when:(card.getAttribute('data-when') || ''), desc:(card.getAttribute('data-desc') || ''), details:lbDetails, descMode:lbDesc, pageUrl:((lbLink && titleLink) ? titleLink.href : ''), i18n:i18n };
-			var node = xrvEmbedNode(provider, id, hash, title, short);
+			var watch = trackOn || !!ctaUrl || !!chapterNav;
+			var node = xrvEmbedNode(provider, id, hash, title, short, { api:watch, start:start });
 			// 2.15.1: show the card's own poster (already on the page, so no new request) until YouTube paints its
 			// player, instead of a black box. YouTube only: other hosts' players can be see-through around the video.
 			var poster = card.querySelector('.xrv-thumb');
@@ -2677,7 +2886,15 @@ function xrv_inline_js() {
 				xrvOpenModal(node, info); /* shorts pop in a 9:16 portrait modal (no caption) */
 			}
 			window.dataLayer = window.dataLayer || [];
-			window.dataLayer.push({ event:'video_play', video_provider:provider, video_id:id, video_title:title, video_series:(card.getAttribute('data-series') || '').split(' ')[0] });
+			var base = { video_provider:provider, video_id:id, video_title:title, video_series:(card.getAttribute('data-series') || '').split(' ')[0] };
+			if(!again) window.dataLayer.push(xrvAssign({ event:'video_play' }, base));
+			xrvLive = null;
+			if(watch && (provider === 'file' || XRV_HOSTS[provider])){
+				var live = { node:node, provider:provider, start:start,
+					onProgress:function(name, pct, dur){ if(trackOn) window.dataLayer.push(xrvAssign({ event:name, video_percent:pct, video_duration:Math.round(dur) }, base)); },
+					onEnd:function(){ showEnd(live, base); } };
+				xrvWatch(live);
+			}
 		}
 
 		// THE FACADE. Delegated on the whole root (covers grid AND carousel). Until a click fires, the page
@@ -2722,6 +2939,26 @@ function xrv_inline_js() {
 			if(consentRequiredNow() && card.dataset.xrvConsented !== '1'){ showConsentOverlay(card); return; }
 			playCard(card, btn);
 		});
+		// 2.16.0: chapters on a video's own page. A plain click seeks the running player, or starts the video there
+		// (through the same consent check as the poster); a modified click keeps the link's own behaviour.
+		if(chapterNav){
+			var pcard = ROOT.querySelector('.xrv-card');
+			var fromUrl = /[?&]t=(\d{1,6})s?(?:&|$)/.exec(location.search);
+			if(pcard && fromUrl){ pcard.__xrvStart = parseInt(fromUrl[1], 10); } // a shared chapter link: the next play starts there
+			ROOT.addEventListener('click', function(e){
+				var a = e.target && e.target.closest ? e.target.closest('.xrv-chapters a[data-xrv-t]') : null;
+				if(!a || !pcard || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
+				e.preventDefault();
+				var at = parseInt(a.getAttribute('data-xrv-t'), 10) || 0;
+				var n = window.__xrvInlineNode, playing = !!(n && pcard.contains(n));
+				if(pcard.scrollIntoView && pcard.getBoundingClientRect().top < 0){ pcard.scrollIntoView({ block:'start' }); }
+				if(playing && xrvLive && xrvLive.node === n && xrvLive.ready){ xrvDropEnd(n); xrvSeek(xrvLive, at); return; }
+				if(playing){ xrvStopInline(); pcard.__xrvAgain = true; } // still loading: start over at the chapter
+				pcard.__xrvStart = at;
+				if(consentRequiredNow() && pcard.dataset.xrvConsented !== '1'){ showConsentOverlay(pcard); return; }
+				playCard(pcard, pcard.querySelector('.xrv-facade'));
+			});
+		}
 		// Space plays a linked poster too (a link only answers Enter natively); Enter fires a plain click.
 		ROOT.addEventListener('keydown', function(e){
 			if(e.key !== ' ' && e.key !== 'Spacebar') return;
@@ -2961,6 +3198,7 @@ function xrv_register_block() {
 			'thumb_link' => $str, 'preconnect' => $str,
 			'title_play' => $str, // 2.13.0
 			'watch_button' => $str, // 2.14.0
+			'track_progress' => $str, 'cta_when' => $str, 'cta_label' => $str, 'cta_url' => $str, // 2.16.0
 		),
 	) );
 }
@@ -3031,6 +3269,12 @@ function xrv_block_editor_js() {
 						el(TextControl, { label:'Trim descriptions to N characters', help:'Blank = site default, 0 = no trim. The lightbox keeps the full text.', type:'number', min:0, value:(a.desc_chars===undefined?'':a.desc_chars), onChange:f('desc_chars') }),
 						pick('subscribe_icon', 'Subscribe icon', [ {label:'YouTube red', value:'brand'}, {label:'Button text colour', value:'mono'} ]),
 						onOff('preconnect', 'Warm-up on hover', 'On (contacts the host on hover)', 'Off', 'Off keeps zero contact with the video host before a click.')
+					),
+					el(PanelBody, { title:'Tracking and call to action', initialOpen:false },
+						onOff('track_progress', 'Watch-progress events', 'On', 'Off', 'Sends video_progress and video_complete to the dataLayer.'),
+						pick('cta_when', 'Call to action when a video ends', [ {label:'Show', value:'end'}, {label:'Hide', value:'off'} ]),
+						el(TextControl, { label:'Call to action text', help:'Blank = site default.', value:a.cta_label||'', onChange:f('cta_label') }),
+						el(TextControl, { label:'Call to action link', help:'Blank = site default.', value:a.cta_url||'', onChange:f('cta_url') })
 					),
 					el(PanelBody, { title:'Pre-filter to terms (optional)', initialOpen:false },
 						el(TextControl, { label:'Series slugs (comma-separated)', value:a.series||'', onChange:f('series') }),
@@ -3472,6 +3716,72 @@ function xrv_address_has_other_content( $url ) {
  * before the click and corrupted the JSON-LD. The watch page passes its own display settings
  * (watch_meta / watch_desc); [xroad-video] embeds keep the plain defaults. */
 add_filter( 'the_content', 'xrv_single_content', 20 );
+
+/* 2.16.0 (video_sitemap): one entry per published video that has its own page. Answered from parse_request,
+ * so it needs no rewrite rule and no permalink flush. Not served while the site asks search engines to stay
+ * away. The thumbnail and player addresses are read by search engines, never by a visitor's browser. */
+function xrv_video_sitemap_url() {
+	return get_option( 'permalink_structure' ) ? home_url( '/xrv-video-sitemap.xml' ) : home_url( '/?xrv_video_sitemap=1' );
+}
+function xrv_video_sitemap_on() {
+	$s = xrv_get_settings();
+	return ! empty( $s['video_sitemap'] ) && '0' !== (string) get_option( 'blog_public' );
+}
+add_filter( 'robots_txt', 'xrv_video_sitemap_robots', 20, 2 );
+function xrv_video_sitemap_robots( $txt, $public ) {
+	return ( $public && xrv_video_sitemap_on() ) ? rtrim( (string) $txt ) . "\n\nSitemap: " . esc_url_raw( xrv_video_sitemap_url() ) . "\n" : $txt;
+}
+add_action( 'parse_request', 'xrv_video_sitemap_serve' );
+function xrv_video_sitemap_serve( $wp ) {
+	$asked = 'xrv-video-sitemap.xml' === $wp->request
+		|| isset( $_GET['xrv_video_sitemap'] ); // phpcs:ignore WordPress.Security.NonceVerification -- public, read-only
+	if ( ! $asked || ! xrv_video_sitemap_on() ) { return; }
+	status_header( 200 );
+	header( 'Content-Type: application/xml; charset=UTF-8' );
+	header( 'X-Robots-Tag: noindex, follow' );
+	echo xrv_video_sitemap_xml(); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_xml_el
+	exit;
+}
+function xrv_xml_el( $tag, $text ) {
+	// XML 1.0 forbids most control characters even when escaped.
+	$text = preg_replace( '/[^\x{9}\x{A}\x{D}\x{20}-\x{D7FF}\x{E000}-\x{FFFD}\x{10000}-\x{10FFFF}]/u', '', html_entity_decode( (string) $text, ENT_QUOTES, 'UTF-8' ) );
+	return '<' . $tag . '>' . htmlspecialchars( (string) $text, ENT_QUOTES | ENT_XML1, 'UTF-8' ) . '</' . $tag . '>';
+}
+function xrv_video_sitemap_xml() {
+	// ponytail: one file, newest 5,000 videos; the format allows 50,000 URLs, so split only if a library outgrows it.
+	$posts = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'publish', 'has_password' => false, 'numberposts' => 5000, 'orderby' => 'date ID', 'order' => 'DESC' ) );
+	$out   = '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">' . "\n";
+	foreach ( $posts as $p ) {
+		$pid   = (int) $p->ID;
+		$vid   = (string) get_post_meta( $pid, '_xrv_video_id', true );
+		$state = '' !== $vid ? xrv_address_state( $pid ) : array( 'state' => '' );
+		if ( 'xrv' !== $state['state'] ) { continue; } // redirected, switched off, or another page's address
+		// A page the SEO plugin keeps out of the index does not belong in a sitemap.
+		$rm = get_post_meta( $pid, 'rank_math_robots', true );
+		if ( '1' === (string) get_post_meta( $pid, '_yoast_wpseo_meta-robots-noindex', true ) || ( is_array( $rm ) && in_array( 'noindex', $rm, true ) ) ) { continue; }
+
+		$provider = (string) get_post_meta( $pid, '_xrv_provider', true );
+		$provider = '' !== $provider ? $provider : 'youtube';
+		$source   = (string) get_post_meta( $pid, '_xrv_source_url', true );
+		$poster   = xrv_local_poster_url( $pid, (int) get_post_meta( $pid, '_xrv_local_thumb_id', true ) );
+		$poster   = '' !== $poster ? $poster : xrv_remote_thumb_url( $vid, $provider );
+		if ( '' === $poster ) { continue; } // the thumbnail is a required tag
+		$title = get_the_title( $pid );
+		$desc  = trim( wp_strip_all_tags( (string) get_post_meta( $pid, '_xrv_description', true ) ) );
+		$secs  = xrv_iso_to_seconds( (string) get_post_meta( $pid, '_xrv_duration_iso', true ) );
+
+		$video  = xrv_xml_el( 'video:thumbnail_loc', $poster ) . xrv_xml_el( 'video:title', $title );
+		$video .= xrv_xml_el( 'video:description', mb_substr( '' !== $desc ? $desc : $title, 0, 2048 ) );
+		$video .= 'file' === $provider
+			? xrv_xml_el( 'video:content_loc', '' !== $source ? $source : $vid )
+			: xrv_xml_el( 'video:player_loc', xrv_embed_url( $vid, $provider, (string) get_post_meta( $pid, '_xrv_video_hash', true ) ) );
+		if ( $secs >= 1 && $secs <= 28800 ) { $video .= xrv_xml_el( 'video:duration', $secs ); }
+		$video .= xrv_xml_el( 'video:publication_date', xrv_video_ymd( $pid ) );
+		$out   .= '<url>' . xrv_xml_el( 'loc', get_permalink( $pid ) ) . '<video:video>' . $video . "</video:video></url>\n";
+	}
+	return $out . '</urlset>';
+}
+
 function xrv_single_content( $content ) {
 	if ( ! is_singular( 'xroad_video' ) || ! in_the_loop() || ! is_main_query() ) {
 		return $content;
@@ -3543,6 +3853,13 @@ function xrv_render_single( $post_id, $playback = 'inline', $args = array() ) {
 	<div class="xrv-grid" style="column-count:1">
 		<?php echo xrv_render_card( $r, $meta, ! empty( $args['watch'] ), array( 'title_play' => false, 'watch_button' => false ) + $o ); ?>
 	</div>
+	<?php
+	if ( ! empty( $args['watch'] ) ) { // a video's own page only
+		$settings = xrv_get_settings();
+		echo xrv_cta_html( $o ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in the helper
+		if ( ! empty( $settings['watch_chapters'] ) ) { echo xrv_chapters_html( $post_id, $provider ); } // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in the helper
+	}
+	?>
 	<?php echo xrv_footer_js_once(); ?>
 </div>
 	<?php
@@ -4035,7 +4352,7 @@ function xrv_render_meta_box( $post ) {
 	echo '<p style="margin:0 0 6px"><label for="_xrv_chapters" style="display:block;font-weight:600;margin-bottom:4px">Key moments / chapters</label>'
 		. '<textarea id="_xrv_chapters" name="_xrv_chapters" rows="5" class="widefat" placeholder="One per line:&#10;0:00 Introduction&#10;2:15 The diagnosis&#10;9:40 Treatment options">'
 		. esc_textarea( $chapters ) . '</textarea></p>';
-	echo '<p style="margin:0 0 6px;color:#646970;font-size:12px">One per line as <code>M:SS Label</code> (or <code>H:MM:SS Label</code>). Emits <code>Clip</code> markup so the video can show "key moments" in Google search.</p>';
+	echo '<p style="margin:0 0 6px;color:#646970;font-size:12px">One per line as <code>M:SS Label</code> (or <code>H:MM:SS Label</code>). Emits <code>Clip</code> markup so the video can show "key moments" in Google search. Leave it empty to use the chapters in the description, when Settings &rsaquo; Watch page display &rsaquo; <em>Chapters</em> has that turned on.</p>';
 	echo '</div></details>';
 
 	echo '<p class="xrv-hint" style="margin:14px 0 2px;color:#646970;font-size:12px">Series, Audience, and Topic are set in the taxonomy boxes in the sidebar. The keyword search index is built automatically.</p>';
@@ -4432,6 +4749,14 @@ function xrv_settings_defaults() {
 		'watch_meta'         => 'full',      // watch-page card text: full | compact | title
 		'watch_desc'         => 'plain',     // watch-page description: plain | rich (line breaks + links)
 		'sync_since'         => '',          // YYYY-MM-DD: auto-sync skips videos published before this day
+		// 2.16.0. All off: an update changes nothing until a site turns one on.
+		'chapters_auto'      => 0,           // read chapters from the description when a video has none typed in
+		'watch_chapters'     => 0,           // clickable chapter list under the player on a video's own page
+		'track_progress'     => 0,           // push video_progress (25 / 50 / 75) and video_complete to the dataLayer
+		'cta_when'           => 'off',       // off | below (watch page, under the player) | end (over the finished player) | both
+		'cta_label'          => '',
+		'cta_url'            => '',
+		'video_sitemap'      => 0,           // serve /xrv-video-sitemap.xml and list it in robots.txt
 	);
 }
 function xrv_get_settings() {
@@ -4514,6 +4839,14 @@ function xrv_sanitize_settings( $in ) {
 	$out['dedicated_status']   = (int) xrv_setting_enum( $in, 'dedicated_status', array( '301', '302' ), (string) $d['dedicated_status'] );
 	$out['watch_meta']         = xrv_setting_enum( $in, 'watch_meta', array( 'full', 'compact', 'title' ), $d['watch_meta'] );
 	$out['watch_desc']         = xrv_setting_enum( $in, 'watch_desc', array( 'plain', 'rich' ), $d['watch_desc'] );
+	// 2.16.0 keys.
+	$out['chapters_auto']      = xrv_setting_bool( $in, 'chapters_auto', $d['chapters_auto'] );
+	$out['watch_chapters']     = xrv_setting_bool( $in, 'watch_chapters', $d['watch_chapters'] );
+	$out['track_progress']     = xrv_setting_bool( $in, 'track_progress', $d['track_progress'] );
+	$out['cta_when']           = xrv_setting_enum( $in, 'cta_when', array( 'off', 'below', 'end', 'both' ), $d['cta_when'] );
+	$out['cta_label']          = sanitize_text_field( xrv_setting_str( $in, 'cta_label', $d['cta_label'] ) );
+	$out['cta_url']            = esc_url_raw( xrv_setting_str( $in, 'cta_url', '' ) );
+	$out['video_sitemap']      = xrv_setting_bool( $in, 'video_sitemap', $d['video_sitemap'] );
 	$since = xrv_setting_str( $in, 'sync_since', '' );
 	$out['sync_since']         = ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $since ) && '' !== xrv_normalize_ymd( $since ) ) ? $since : '';
 	return $out;
@@ -4693,16 +5026,23 @@ function xrv_sync_perform( $owner = '' ) {
 	// Every stored result carries every key, success or not, so readers need no isset() guards.
 	$res = array( 'time' => current_time( 'mysql' ), 'ok' => false, 'checked' => 0, 'added' => 0, 'titles' => array(), 'msg' => '', 'skipped' => 0, 'deferred' => 0, 'api_msg' => '' );
 
-	if ( '' === $key || '' === $url ) {
-		$res['msg'] = __( 'Needs a YouTube Data API key and a channel/playlist URL.', 'xroad-videos' );
+	if ( '' === $url ) {
+		$res['msg'] = __( 'Needs a channel or playlist URL.', 'xroad-videos' );
 		update_option( 'xrv_sync_last', $res ); return $res;
 	}
 
 	// Resolve the source to a playlist of uploads (a ?list= URL is already a playlist), then list it.
-	if ( preg_match( '#[?&]list=([A-Za-z0-9_-]+)#', $url, $m ) ) { $playlist = $m[1]; }
-	else { $playlist = xrv_yt_uploads_playlist( $url, $key ); }
-	$max = min( 50, max( 1, (int) ( isset( $s['sync_max'] ) ? $s['sync_max'] : 25 ) ) );
-	$ids = is_wp_error( $playlist ) ? $playlist : xrv_yt_playlist_ids( $playlist, $key, $max );
+	// 2.16.0: with no API key, the public feed supplies both the list (latest 15) and the details.
+	$max  = min( 50, max( 1, (int) ( isset( $s['sync_max'] ) ? $s['sync_max'] : 25 ) ) );
+	$feed = null;
+	if ( '' === $key ) {
+		$feed = xrv_yt_feed( $url );
+		$ids  = is_wp_error( $feed ) ? $feed : array_map( 'strval', array_keys( $feed ) );
+	} else {
+		if ( preg_match( '#[?&]list=([A-Za-z0-9_-]+)#', $url, $m ) ) { $playlist = $m[1]; }
+		else { $playlist = xrv_yt_uploads_playlist( $url, $key ); }
+		$ids = is_wp_error( $playlist ) ? $playlist : xrv_yt_playlist_ids( $playlist, $key, $max );
+	}
 	if ( is_wp_error( $ids ) ) {
 		$res['msg']     = $ids->get_error_message();
 		$res['api_msg'] = $res['msg'];
@@ -4719,7 +5059,7 @@ function xrv_sync_perform( $owner = '' ) {
 
 	$inserted = array();
 	if ( $new ) {
-		$meta = xrv_yt_videos_meta( $new, $key );
+		$meta = null !== $feed ? $feed : xrv_yt_videos_meta( $new, $key );
 		if ( is_wp_error( $meta ) ) {
 			// Never guess: without details a video used to land titled with its raw ID. Insert nothing.
 			$res['deferred'] = count( $new );
@@ -4828,8 +5168,7 @@ function xrv_sync_reschedule() {
 	$freqs = array( 'hourly', 'daily', 'weekly', 'monthly' );
 	$freq  = isset( $s['sync_freq'] ) ? $s['sync_freq'] : 'off';
 	$ready = in_array( $freq, $freqs, true )
-		&& '' !== trim( (string) ( isset( $s['sync_url'] ) ? $s['sync_url'] : '' ) )
-		&& '' !== (string) get_option( 'xrv_yt_api_key', '' );
+		&& '' !== trim( (string) ( isset( $s['sync_url'] ) ? $s['sync_url'] : '' ) ); // 2.16.0: no key needed (see xrv_yt_feed)
 
 	if ( $ready ) { wp_schedule_event( time() + 60, $freq, 'xrv_sync_event' ); }
 }
@@ -5353,7 +5692,7 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row"><label for="xrv-key">API key</label></th>
 					<td><input type="text" id="xrv-key" name="xrv_yt_api_key" value="<?php echo esc_attr( $key ); ?>" class="regular-text" autocomplete="off">
-					<p class="description">Only needed to import an entire channel/playlist with durations &amp; descriptions, and for <strong>auto-sync</strong> below. Pasting URLs or a JSON file needs no key. Used by <a href="<?php echo esc_url( admin_url( 'edit.php?post_type=xroad_video&page=xrv-import' ) ); ?>">Import</a>.</p></td>
+					<p class="description">Needed to import more than a channel's or playlist's latest 15 videos, to read durations, and to use <code>/@handle</code> addresses, here and in <strong>auto-sync</strong> below. Pasting URLs or a JSON file needs no key. Used by <a href="<?php echo esc_url( admin_url( 'edit.php?post_type=xroad_video&page=xrv-import' ) ); ?>">Import</a>.</p></td>
 				</tr>
 			</table>
 
@@ -5458,6 +5797,49 @@ function xrv_render_settings_page() {
 						</td>
 					</tr>
 					<tr>
+						<th scope="row"><?php esc_html_e( 'Chapters', 'xroad-videos' ); ?></th>
+						<td>
+							<input type="hidden" name="xrv_settings[chapters_auto]" value="0">
+							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[chapters_auto]" value="1" <?php checked( ! empty( $s['chapters_auto'] ) ); ?>> <?php esc_html_e( 'Read chapters from the description when a video has none typed in', 'xroad-videos' ); ?></label>
+							<input type="hidden" name="xrv_settings[watch_chapters]" value="0">
+							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[watch_chapters]" value="1" <?php checked( ! empty( $s['watch_chapters'] ) ); ?>> <?php esc_html_e( 'Show a clickable chapter list under the player', 'xroad-videos' ); ?></label>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'A description counts when it follows YouTube\'s own rule: at least three lines that start with a time, in order, the first at 0:00. Both options also feed the key-moments markup for Google.', 'xroad-videos' ); ?></p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><label for="xrv-ctawhen"><?php esc_html_e( 'Call to action', 'xroad-videos' ); ?></label></th>
+						<td>
+							<select id="xrv-ctawhen" name="xrv_settings[cta_when]">
+								<option value="off"   <?php selected( $s['cta_when'], 'off' ); ?>><?php esc_html_e( 'Off', 'xroad-videos' ); ?></option>
+								<option value="below" <?php selected( $s['cta_when'], 'below' ); ?>><?php esc_html_e( 'Under the player on the video\'s own page', 'xroad-videos' ); ?></option>
+								<option value="end"   <?php selected( $s['cta_when'], 'end' ); ?>><?php esc_html_e( 'Over the player when a video ends, everywhere', 'xroad-videos' ); ?></option>
+								<option value="both"  <?php selected( $s['cta_when'], 'both' ); ?>><?php esc_html_e( 'Both', 'xroad-videos' ); ?></option>
+							</select>
+							<p><label for="xrv-ctalabel"><?php esc_html_e( 'Button text', 'xroad-videos' ); ?></label><br><input type="text" id="xrv-ctalabel" name="xrv_settings[cta_label]" value="<?php echo esc_attr( $s['cta_label'] ); ?>" class="regular-text"></p>
+							<p><label for="xrv-ctaurl"><?php esc_html_e( 'Button link', 'xroad-videos' ); ?></label><br><input type="url" id="xrv-ctaurl" name="xrv_settings[cta_url]" value="<?php echo esc_attr( $s['cta_url'] ); ?>" class="regular-text" placeholder="https://"></p>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'Needs both the text and the link. The end-of-video button works for YouTube, Vimeo and self-hosted files. For a YouTube subscribe button, link to your channel address with ?sub_confirmation=1 at the end.', 'xroad-videos' ); ?></p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'Watch tracking', 'xroad-videos' ); ?></th>
+						<td>
+							<input type="hidden" name="xrv_settings[track_progress]" value="0">
+							<label><input type="checkbox" name="xrv_settings[track_progress]" value="1" <?php checked( ! empty( $s['track_progress'] ) ); ?>> <?php esc_html_e( 'Send video_progress (25, 50 and 75 percent) and video_complete to the dataLayer', 'xroad-videos' ); ?></label>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'For YouTube, Vimeo and self-hosted files, in galleries and on video pages. Percentages count seconds actually played, so skipping ahead does not count as watching. No extra script is loaded.', 'xroad-videos' ); ?></p>
+						</td>
+					</tr>
+					<tr>
+						<th scope="row"><?php esc_html_e( 'Video sitemap', 'xroad-videos' ); ?></th>
+						<td>
+							<input type="hidden" name="xrv_settings[video_sitemap]" value="0">
+							<label><input type="checkbox" name="xrv_settings[video_sitemap]" value="1" <?php checked( ! empty( $s['video_sitemap'] ) ); ?>> <?php esc_html_e( 'Publish a video sitemap and list it in robots.txt', 'xroad-videos' ); ?></label>
+							<p class="description" style="max-width:760px"><?php
+								/* translators: %s: the sitemap address. */
+								echo wp_kses( sprintf( __( 'Address: %s. Lists every published video that has its own page. Leave it off if your SEO plugin already makes a video sitemap.', 'xroad-videos' ), '<code>' . esc_html( xrv_video_sitemap_url() ) . '</code>' ), array( 'code' => array() ) );
+							?></p>
+						</td>
+					</tr>
+					<tr>
 						<th scope="row"><label for="xrv-dedstatus"><?php esc_html_e( 'Dedicated URL redirect', 'xroad-videos' ); ?></label></th>
 						<td>
 							<select id="xrv-dedstatus" name="xrv_settings[dedicated_status]">
@@ -5470,7 +5852,7 @@ function xrv_render_settings_page() {
 				</table>
 				</div>
 				<div class="xrv-card"><h2 class="title" id="xrv-sec-sync"><span class="xrv-ico"><?php echo xrv_admin_icon( 'sync' ); ?></span>Automatic channel sync</h2>
-			<p class="description" style="max-width:780px">Poll a YouTube channel or playlist and add any <strong>new</strong> uploads to the library automatically. Videos already in the library (matched by video ID) are skipped, so it is always safe to run. Needs the YouTube Data API key above.<?php if ( '' === $key ) { echo ' <strong style="color:#b32d2e">Add an API key to enable it.</strong>'; } ?></p>
+			<p class="description" style="max-width:780px">Poll a YouTube channel or playlist and add any <strong>new</strong> uploads to the library automatically. Videos already in the library (matched by video ID) are skipped, so it is always safe to run. <?php echo '' === $key ? 'With no API key it reads YouTube\'s public feed: the latest 15 videos, no durations, and the address must be a <code>/channel/UC…</code> or playlist one. A free key above lifts all three limits.' : 'It uses the YouTube Data API key above.'; ?></p>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row"><label for="xrv-sync-url">Channel or playlist URL</label></th>
@@ -5645,8 +6027,8 @@ function xrv_render_settings_page() {
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<input type="hidden" name="action" value="xrv_sync_now">
 				<?php wp_nonce_field( 'xrv_sync_now' ); ?>
-				<?php submit_button( 'Sync now', 'primary', 'submit', false, '' === $key || empty( $s['sync_url'] ) ? array( 'disabled' => 'disabled' ) : array() ); ?>
-				<?php if ( '' === $key || empty( $s['sync_url'] ) ) { echo '<span class="description" style="margin-left:10px">Add an API key and a channel URL above to enable this.</span>'; } ?>
+				<?php submit_button( 'Sync now', 'primary', 'submit', false, empty( $s['sync_url'] ) ? array( 'disabled' => 'disabled' ) : array() ); ?>
+				<?php if ( empty( $s['sync_url'] ) ) { echo '<span class="description" style="margin-left:10px">Add a channel or playlist URL above to enable this.</span>'; } ?>
 			</form>
 			<?php
 			$last = get_option( 'xrv_sync_last', array() );
@@ -5662,7 +6044,7 @@ function xrv_render_settings_page() {
 			'Which consent mode should I choose?' =>
 				wp_kses_post( __( '<p><strong>Global</strong> fits almost everyone: EU / UK / EEA / Swiss visitors get a one-time opt-in prompt, everyone else plays in one click, and no visitor\'s browser contacts YouTube before they click play. (If you turn on <em>Warm-up on hover</em>, visitors who need no prompt open a cookie-free connection when they hover a video.) Pick <strong>Strict GDPR</strong> to prompt every visitor worldwide (the most defensible posture), or <strong>Facade only</strong> to drop the prompt entirely: still cookie-free until the click, just with no extra notice.</p>', 'xroad-videos' ) ),
 			'Do I need the YouTube Data API key?' =>
-				'<p>No, for everyday use. Pasting video links or uploading a list works with no key (you get the title and thumbnail). You only need a free key to pull a <strong>whole channel or playlist</strong> with durations and descriptions, and to run <strong>automatic sync</strong>.</p>',
+				'<p>No, for everyday use. Pasting video links or uploading a list works with no key (you get the title and thumbnail). Without one, a channel or playlist gives its latest 15 videos with no durations, for import and for <strong>automatic sync</strong>. A free key pulls the <strong>whole channel or playlist</strong>, with durations.</p>',
 			'Will changing a video URL hurt my SEO?' =>
 				'<p>It can, once URLs are live. Changing the base breaks every existing link and can drop rankings. The default <code>/video/</code> is safe for a fresh site. If videos are already published, run the two-part test in the <em>Video URLs</em> card first and add 301 redirects before changing anything.</p>',
 			'What if a video has no thumbnail?' =>
@@ -5708,6 +6090,50 @@ function xrv_yt_get( $path, $params, $key ) {
 		return new WP_Error( 'xrv_yt', isset( $body['error']['message'] ) ? $body['error']['message'] : 'YouTube API error.' );
 	}
 	return $body;
+}
+/* 2.16.0: a channel or playlist without an API key, from the public feed YouTube publishes for it. The feed
+ * holds the latest 15 public videos with title, description and date (no duration). Returns the same shape
+ * as xrv_yt_videos_meta(), keyed by video ID, newest first. An /@handle address carries no channel ID and
+ * YouTube offers no key-free lookup for one, so it is refused with a message that says what to paste. */
+function xrv_yt_feed( $url ) {
+	if ( preg_match( '#[?&]list=([A-Za-z0-9_-]+)#', $url, $m ) ) { $q = array( 'playlist_id' => $m[1] ); }
+	elseif ( preg_match( '#youtube\.com/channel/(UC[\w-]+)#i', $url, $m ) ) { $q = array( 'channel_id' => $m[1] ); }
+	else {
+		return new WP_Error( 'xrv_yt', __( 'Without an API key, use the channel\'s /channel/UC... address or a playlist address. On YouTube: channel page, "...more", Share channel, Copy channel ID.', 'xroad-videos' ) );
+	}
+	if ( ! function_exists( 'simplexml_load_string' ) ) { return new WP_Error( 'xrv_yt', __( 'This server has no XML reader, so an API key is needed.', 'xroad-videos' ) ); }
+	$res = wp_safe_remote_get( 'https://www.youtube.com/feeds/videos.xml?' . http_build_query( $q ), array( 'timeout' => 15 ) );
+	if ( is_wp_error( $res ) ) { return new WP_Error( 'xrv_yt', $res->get_error_message() ); }
+	$code = (int) wp_remote_retrieve_response_code( $res );
+	/* translators: %d: an HTTP status code. */
+	if ( 200 !== $code ) { return new WP_Error( 'xrv_yt', sprintf( __( 'YouTube\'s feed answered with error %d. Check the channel or playlist address.', 'xroad-videos' ), $code ) ); }
+	$prev = libxml_use_internal_errors( true );
+	$xml  = simplexml_load_string( wp_remote_retrieve_body( $res ), 'SimpleXMLElement', LIBXML_NONET );
+	libxml_clear_errors();
+	libxml_use_internal_errors( $prev );
+	if ( ! $xml ) { return new WP_Error( 'xrv_yt', __( 'YouTube\'s feed could not be read.', 'xroad-videos' ) ); }
+	$out = array();
+	foreach ( $xml->entry as $e ) {
+		$id = (string) $e->children( 'http://www.youtube.com/xml/schemas/2015' )->videoId;
+		if ( ! preg_match( '/^[A-Za-z0-9_-]{6,20}$/', $id ) ) { continue; }
+		$group = $e->children( 'http://search.yahoo.com/mrss/' )->group;
+		$media = $group->children( 'http://search.yahoo.com/mrss/' );
+		$stats = $media->community->statistics;
+		$views = $stats ? (string) $stats->attributes()->views : '';
+		$pub   = (string) $e->published;
+		$out[ $id ] = array(
+			'title'         => (string) $e->title,
+			'desc'          => (string) $media->description,
+			'upload'        => substr( $pub, 0, 10 ),
+			'duration'      => '',
+			'privacy'       => 'public', // the feed lists public videos only
+			'upload_status' => 'processed',
+			// The feed does not mark a scheduled stream or premiere, but nobody has viewed one yet: wait a run.
+			'live'          => '0' === $views ? 'upcoming' : '',
+			'published_at'  => $pub,
+		);
+	}
+	return $out;
 }
 function xrv_yt_uploads_playlist( $url, $key ) {
 	$cid = '';
@@ -5866,12 +6292,12 @@ function xrv_ajax_import_preview() {
 		$lines = array_values( array_filter( array_map( 'trim', preg_split( '/[\r\n,]+/', $raw ) ) ) );
 		foreach ( $lines as $line ) {
 			if ( preg_match( '#[?&]list=([A-Za-z0-9_-]+)#', $line, $m ) ) {
-				if ( '' === $key ) { $errors[] = 'A playlist URL needs an API key.'; continue; }
+				if ( '' === $key ) { xrv_import_feed( $line, $ids, $json_meta, $errors ); continue; }
 				$r = xrv_yt_playlist_ids( $m[1], $key );
 				if ( is_wp_error( $r ) ) { $errors[] = $r->get_error_message(); continue; }
 				$ids = array_merge( $ids, $r );
 			} elseif ( preg_match( '#youtube\.com/(channel/|@|c/|user/)#i', $line ) && ! preg_match( '#[?&]v=|/(watch|embed|shorts|live)#i', $line ) ) {
-				if ( '' === $key ) { $errors[] = 'A channel URL needs an API key (or paste individual video URLs).'; continue; }
+				if ( '' === $key ) { xrv_import_feed( $line, $ids, $json_meta, $errors ); continue; }
 				$pl = xrv_yt_uploads_playlist( $line, $key );
 				if ( is_wp_error( $pl ) ) { $errors[] = $pl->get_error_message(); continue; }
 				$r = xrv_yt_playlist_ids( $pl, $key );
@@ -5933,6 +6359,13 @@ function xrv_ajax_import_preview() {
 
 /* ---- AJAX: import a batch (create/update + sideload thumbnail). Called repeatedly by the JS. ---- */
 add_action( 'wp_ajax_xrv_import_run', 'xrv_ajax_import_run' );
+/** 2.16.0: add a channel's or playlist's public feed (latest 15 videos) to an import preview; no API key. */
+function xrv_import_feed( $url, &$ids, &$meta, &$errors ) {
+	$feed = xrv_yt_feed( $url );
+	if ( is_wp_error( $feed ) ) { $errors[] = $feed->get_error_message(); return; }
+	foreach ( $feed as $id => $f ) { $ids[] = (string) $id; $meta[ $id ] = $f; }
+	$errors[] = __( 'Without an API key YouTube lists only the latest 15 videos, with no durations. Add a free key to get them all.', 'xroad-videos' );
+}
 function xrv_ajax_import_run() {
 	check_ajax_referer( 'xrv_import', 'nonce' );
 	if ( ! current_user_can( 'edit_others_posts' ) ) { wp_send_json_error( array( 'msg' => 'forbidden' ) ); }
@@ -6019,7 +6452,7 @@ function xrv_render_import_page() {
 				</td></tr>
 			<tr><th scope="row"><label for="xrv-imp-src">Videos</label></th>
 				<td>
-					<textarea id="xrv-imp-src" rows="7" class="large-text code" placeholder="https://www.youtube.com/watch?v=...&#10;https://youtu.be/...&#10;https://www.youtube.com/@channel   (needs API key)&#10;https://www.youtube.com/playlist?list=...   (needs API key)"></textarea>
+					<textarea id="xrv-imp-src" rows="7" class="large-text code" placeholder="https://www.youtube.com/watch?v=...&#10;https://youtu.be/...&#10;https://www.youtube.com/@channel   (needs API key)&#10;https://www.youtube.com/playlist?list=...   (latest 15 without a key)"></textarea>
 					<p><label class="button">Choose file&hellip;<input type="file" id="xrv-imp-file" accept=".txt,.csv,.json" style="display:none"></label> <span style="color:#787c82">.txt / .csv of URLs, or a .json metadata file (id, title, duration, upload, desc, watch_page) for rich import with no API key</span></p>
 				</td></tr>
 		</tbody></table>
@@ -6032,9 +6465,9 @@ function xrv_render_import_page() {
 		<?php
 		xrv_faq_card( 'xrv-imp-faq', 'Questions & answers', array(
 			'What can I paste in the Videos box?' =>
-				'<p>One link per line. YouTube <code>watch</code> or <code>youtu.be</code> links work with no key. With an API key you can also paste a <strong>channel</strong> URL (<code>/@handle</code>, <code>/channel/UC…</code>) or a <code>playlist?list=…</code> URL and the whole list resolves.</p>',
+				'<p>One link per line. YouTube <code>watch</code> or <code>youtu.be</code> links work with no key. You can also paste a <strong>channel</strong> (<code>/channel/UC…</code>) or <code>playlist?list=…</code> URL: with no key you get its latest 15 videos, with a key the whole list (and <code>/@handle</code> addresses work).</p>',
 			'Do I need the API key to import?' =>
-				'<p>No. Without a key you import by URL and get the title and thumbnail. A free key adds duration, upload date, and description, and unlocks channel / playlist imports and the playlist picker above.</p>',
+				'<p>No. Without a key you import video links (title and thumbnail) or a channel&rsquo;s or playlist&rsquo;s latest 15 videos (title, date, description and thumbnail). A free key adds durations, whole channels and playlists, and the playlist picker above.</p>',
 			'What file types can I upload?' =>
 				'<p>A <code>.txt</code> or <code>.csv</code> of URLs (one per line), or a <code>.json</code> metadata file with <code>id, title, duration, upload, desc</code> fields for a rich import with no API key. Add <code>"watch_page": "0"</code> to a record to import that video with <strong>no standalone watch page</strong> (<code>"1"</code> forces it on); omit it to leave the video&rsquo;s current setting. Combine with <strong>Overwrite</strong> to flip videos already in your library.</p>',
 			'What happens to videos already in my library?' =>

@@ -104,6 +104,14 @@ Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `d
 | `thumb_link` | `none` | `watch` makes the poster a real link to the same page as the title: a plain click still plays, Ctrl / Cmd / middle click opens the page. |
 | `subscribe_icon` | `brand` | `brand` (red YouTube mark) or `mono` (the button's text color, triangle cut out). |
 
+**Tracking and call to action**
+
+| Attribute | Default | What it does |
+|---|---|---|
+| `track_progress` | `false` | `true` pushes `video_progress` (25, 50, 75) and `video_complete` to the dataLayer. See [Analytics](#analytics-optional). |
+| `cta_when` | `off` | `end` puts a button over the player when a video finishes. The site setting also has `below` (under the player on a video's own page) and `both`. |
+| `cta_label`, `cta_url` | none | The button's text and link. Both are needed. |
+
 Booleans accept `true` / `false` (also `1` / `0`, `yes` / `no`, `on` / `off`).
 
 **Privacy and consent**
@@ -117,7 +125,7 @@ Booleans accept `true` / `false` (also `1` / `0`, `yes` / `no`, `on` / `off`).
 | `privacy_url` | WP privacy page | Privacy-policy link shown in the prompt. |
 | `preconnect` | `false` | `true` opens a DNS + TLS connection to the video host when a visitor hovers or tabs to a video (a slightly faster start, but contact with the host before the click). Never while a consent prompt is required. Off by default since 2.11.0. |
 
-Site-only settings (no attribute): **Watch page display** (text under the player, a plain or rich description, and 301 or 302 for dedicated URLs) and Auto-sync's **Only videos published since**.
+Site-only settings (no attribute): **Watch page display** (text under the player, a plain or rich description, chapters, the video sitemap, and 301 or 302 for dedicated URLs) and Auto-sync's **Only videos published since**.
 
 ## Install
 
@@ -207,9 +215,28 @@ On play, the plugin pushes to `window.dataLayer`:
 { event: 'video_play', video_provider, video_id, video_title, video_series }
 ```
 
+With `track_progress` on, YouTube, Vimeo and self-hosted videos also push:
+
+```js
+{ event: 'video_progress', video_percent: 25 | 50 | 75, video_duration, /* same video_* fields as above */ }
+{ event: 'video_complete', video_percent: 100, video_duration, /* same video_* fields */ }
+```
+
+`video_progress` counts seconds actually played, each once, so skipping ahead is not counted as watching. `video_complete` fires the first time the end is reached, however the visitor got there. A click on the end-of-video button pushes `video_cta_click` with `video_cta_url`. XRV reads the position from the player's own messages after the click, so no extra script loads. If GA4's Enhanced measurement also reports video engagement on your site, turn one of the two off.
+
 Wire it in GTM with a Custom Event trigger on `video_play` and a GA4 event tag reading those data-layer variables. Because the facade never refreshes the page, it avoids the attribution corruption that page-refresh consent workarounds cause.
 
 ## Changelog
+
+### 2.16.0
+
+Every new option is off by default, so updating changes nothing on the page until you turn one on.
+
+- **Chapters.** Settings > Watch page display > Chapters can read them from the video's description when none are typed in, using YouTube's own rule (at least three lines starting with a time, in order, the first at 0:00), and can show them as a clickable list under the player. A click jumps the running video or starts it there, through the same consent check as the poster. Each chapter has its own address (`?t=90`), which the `Clip` markup now points to when the list is shown. Google asks for clip links on the same page as the video.
+- **Watch-progress events** (`track_progress`). `video_progress` at 25, 50 and 75 percent and `video_complete`, for YouTube, Vimeo and self-hosted files. No extra script.
+- **Call to action** (`cta_when`, `cta_label`, `cta_url`). A button under the player on a video's own page, over the player when a video ends, or both.
+- **Video sitemap** at `/xrv-video-sitemap.xml`, listed in robots.txt. It holds published videos that have their own page and skips redirected, switched-off and noindexed ones.
+- **Channel and playlist import and sync without an API key**, from YouTube's public feed: the latest 15 videos, without durations. It needs a `/channel/UC...` or playlist address. With a key nothing changes.
 
 ### 2.15.1
 
