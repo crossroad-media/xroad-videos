@@ -13,7 +13,7 @@
  *
  * ARCHITECTURE (read this first)
  * ------------------------------------------------------------------------------------------------
- * THE PROBLEM THIS REPLACES. Smash Balloon YouTube Feed (and standard YouTube embeds) fire requests to
+ * THE PROBLEM THIS REPLACES. Standard YouTube embeds fire requests to
  * youtube.com / i.ytimg.com / google.com on PAGE LOAD, before consent. When a cookie/consent manager
  * (CookieYes, Osano, Cookiebot, etc.) is present it tries to intercept those requests, and that
  * interception is what produces the warning overlay, the black/blank player, and cascade JS failures.
@@ -5934,9 +5934,10 @@ function xrv_render_settings_page() {
 			<?php if ( '' !== $urls_front ) : ?>
 			<p class="description" style="margin:0;padding-bottom:4px"><?php
 				printf(
-					/* translators: 1: the permalink front, e.g. "blog". 2: link to Settings > Permalinks. */
 					$pl['front']
+						/* translators: 1: the permalink front, e.g. "blog". 2: link to Settings > Permalinks. */
 						? esc_html__( 'The /%1$s/ part of every video URL comes from %2$s (your post permalink structure) and is added automatically. Type only the base below, never "%1$s/videos". To drop it from videos only, use the setting below.', 'xrv-video-gallery' )
+						/* translators: 1: the permalink front, e.g. "blog". 2: link to Settings > Permalinks. */
 						: esc_html__( 'Video URLs leave out the /%1$s/ that %2$s puts in front of your posts. Your posts keep it.', 'xrv-video-gallery' ),
 					esc_html( $urls_front ),
 					'<a href="' . esc_url( admin_url( 'options-permalink.php' ) ) . '">' . esc_html__( 'Settings > Permalinks', 'xrv-video-gallery' ) . '</a>'
@@ -6577,7 +6578,7 @@ JS;
 
 /* =================================================================================================
  * 9g. BULK CONTROLS  (native list-table bulk actions + an at-a-glance column + a one-click "all" handler)
- *     The XRV differentiators Smash Balloon has no equivalent for, exposed in bulk: per-video SEO WATCH
+ *     Exposed in bulk: per-video SEO WATCH
  *     PAGES and LOCAL-POSTER integrity. All native WordPress list-table hooks, no custom screen — the Bulk
  *     Actions dropdown on All Videos acts on a selected subset; the Settings buttons (9d) act on the whole
  *     library; a status column shows each video's state at a glance.
