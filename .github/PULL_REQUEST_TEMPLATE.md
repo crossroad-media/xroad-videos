@@ -35,7 +35,7 @@ The plugin's whole purpose is that nothing third-party loads before a click.
 
 ## Housekeeping
 
-- [ ] If user-visible, I bumped the `Version` header and `xrv_version`, and added a `## x.y.z` entry to CHANGELOG.md.
+- [ ] If user-visible, I bumped the `Version` header and `xrvgal_version`, and added a `## x.y.z` entry to CHANGELOG.md.
 - [ ] New or changed documentation is em-dash-free, consistent with the existing voice.
 - [ ] I kept the single-file, no-build, dependency-free shape of the plugin (or opened a discussion first if not).
 

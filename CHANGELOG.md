@@ -4,11 +4,16 @@
 
 Preparation for the WordPress.org plugin directory. Galleries and video pages come out the same as in 2.16.0.
 
-- **The plugin list shows "XRV Video Gallery"** with a shorter description. The plugin's folder, shortcode, block and settings keep their names.
+- **The plugin list shows "XRV Video Gallery"** with a shorter description. The shortcodes, the block, video addresses and the `wp xrv` command keep their names.
 - **WordPress's Plugin Check coding errors are fixed**: escaping at the point of output, database queries written in place, and WordPress's own function for deleting temporary files.
 - **The text domain is now `xrv-video-gallery`**, to match the plugin's future address. A site with its own translation files for `xroad-videos` needs to rename them.
 - **The consent settings say what each mode does**, and no longer name laws. The modes work the same: "Strict GDPR" is now "Strict".
-- **The plugin now states it needs WordPress 6.2 or later.** Added the WordPress.org `readme.txt` and listing images.
+- **The plugin now lives in the folder `xrv-video-gallery`, and its internal names start with `xrvgal_`.** WordPress.org doesn't accept short prefixes like `xrv_`. To move a site from 2.16.0 or earlier, install and activate the new plugin beside the old one. It switches the old one off and copies the settings, video details, terms and collections across. The originals stay in the database, so you can go back to the old plugin; changes made there afterwards are not copied again. Once you've checked the site, delete the old plugin. That can no longer delete the videos.
+- **If your theme or another plugin reads XRV's data directly, change the names there**: `_xrv_*` fields are now `_xrvgal_*`, the terms are `xrvgal_series`, `xrvgal_audience` and `xrvgal_topic`, and collections are `xrvgal_collection`. The old filter names and `xrv_library_changed` still work, with a deprecation notice. Direct calls to `xrv_` functions do not.
+- **Styles and scripts load through WordPress's own functions.** They are still inline, with no extra files to fetch. The styles now sit in the page head when WordPress can tell the page has a gallery. The new `xrvgal_load_assets_early` filter turns that on or off.
+- **WP-CLI run logs move to `wp-content/uploads/xrv-video-gallery/runs/`.** A log written by 2.16.0 or earlier can't be rolled back with the new plugin.
+- **Deleting the plugin with "delete data" switched on now removes everything**: categories and collections used to be left behind.
+- **The plugin now needs WordPress 6.4 or later.** Added the WordPress.org `readme.txt` and listing images.
 - **Questions and ideas now go to xrv@crossroad.us**, in the support guide, both readmes and the issue menu.
 
 ## 2.16.0

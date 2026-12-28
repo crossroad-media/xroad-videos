@@ -24,7 +24,7 @@ body:
     id: plugin-version
     attributes:
       label: Plugin version
-      description: From Plugins, or the Version header in xroad-videos.php.
+      description: From Plugins, or the Version header in xrv-video-gallery.php.
       placeholder: e.g. 2.2.0
     validations:
       required: true
