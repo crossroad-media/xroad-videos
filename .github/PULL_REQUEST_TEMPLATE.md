@@ -1,5 +1,5 @@
 <!--
-Thanks for contributing to Crossroad Videos. Please read CONTRIBUTING.md first.
+Thanks for contributing to XRV Video Gallery. Please read CONTRIBUTING.md first.
 Keep the PR focused on one logical change, and fill out the sections below so a
 reviewer can confirm the privacy guarantee and security posture at a glance.
 -->
@@ -35,7 +35,7 @@ The plugin's whole purpose is that nothing third-party loads before a click.
 
 ## Housekeeping
 
-- [ ] If user-visible, I bumped the `Version` header and `xrv_version`, and added a `### x.y.z` entry to the README Changelog.
+- [ ] If user-visible, I bumped the `Version` header and `xrv_version`, and added a `## x.y.z` entry to CHANGELOG.md.
 - [ ] New or changed documentation is em-dash-free, consistent with the existing voice.
 - [ ] I kept the single-file, no-build, dependency-free shape of the plugin (or opened a discussion first if not).
 

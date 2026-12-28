@@ -1,4 +1,4 @@
-# Crossroad Videos — Import Specification
+# XRV Video Gallery: import guide
 
 The built-in importer (**Videos → Import** in wp-admin) turns a list of YouTube
 videos into curated `xroad_video` posts — title, duration, upload date,
@@ -24,6 +24,7 @@ importer auto-detects which mode applies.
 | Mode | Input | What you get | Setup |
 |---|---|---|---|
 | **1. URLs** | YouTube video links / IDs, one per line (or a `.txt` / `.csv`) | Title + locally sideloaded thumbnail (title via no-key oEmbed) | None |
+| **Channel / playlist, no key** (2.16.0) | A `/channel/UC...` or playlist URL | The latest 15 videos, with title, upload date and description (no duration) | None |
 | **2. Channel / playlist** | A channel or playlist URL **+ a free YouTube Data API key** | Whole channel/playlist enumerated, with duration, upload date, description | Paste a free API key (stored in `xrv_yt_api_key`) |
 | **3. Metadata file** | A `.json` array of records | Everything in the file — title, duration, date, description, **and Series/Audience/Topic** — with **no API key** | None |
 

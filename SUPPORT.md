@@ -1,20 +1,20 @@
 # Getting support
 
-Thanks for using **Crossroad Videos**. Here is the fastest way to get help, depending on what you need.
+Thanks for using **XRV Video Gallery**. Here is the fastest way to get help, depending on what you need.
 
 ## Documentation first
 
-Most questions are answered in the [README](README.md): the full shortcode and block attribute tables, the [Privacy, consent & GDPR](README.md#privacy-consent--gdpr) section, and the [Changelog](README.md#changelog). The [IMPORT.md](IMPORT.md) guide covers the bulk importer and JSON format.
+Most questions are answered in the [README](README.md): the full shortcode and block attribute tables, the [Privacy and consent](README.md#privacy-and-consent) section. Version history is in the [Changelog](CHANGELOG.md). The [IMPORT.md](IMPORT.md) guide covers the bulk importer and JSON format.
 
 ## Where to go
 
 | You want to... | Go here |
 |---|---|
-| Ask a question or share how you use the plugin | [GitHub Discussions](https://github.com/crossroad-media/xroad-videos/discussions) |
+| Ask a question | [Crossroad Media contact form](https://crossroad.us/contact/?utm_source=github&utm_medium=repo&utm_campaign=xroad-videos) |
 | Report a reproducible bug | [Open an issue](https://github.com/crossroad-media/xroad-videos/issues/new/choose) |
 | Request a feature | [Open an issue](https://github.com/crossroad-media/xroad-videos/issues/new/choose) |
 | Report a security vulnerability | [SECURITY.md](SECURITY.md) (never a public issue) |
-| Private or commercial inquiry | [Crossroad Media contact form](https://crossroad.us/contact-us/?utm_source=github&utm_medium=repo&utm_campaign=xroad-videos) |
+| Private or commercial inquiry | [Crossroad Media contact form](https://crossroad.us/contact/?utm_source=github&utm_medium=repo&utm_campaign=xroad-videos) |
 
 ## Filing a good bug report
 
