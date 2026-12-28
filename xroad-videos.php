@@ -1,25 +1,15 @@
 <?php
 /**
- * Plugin Name:       XRV (Xroad Video)
+ * Plugin Name:       XRV Video Gallery
  * Plugin URI:        https://crossroad.us
- * Description:        Privacy-first, click-to-load video gallery. A curated custom-post-type model
- *                     (editors add and order each video) that renders a server-side masonry grid of
- *                     LOCALLY stored thumbnails and, with the default settings, makes ZERO network calls or
- *                     connections to YouTube or Google until a visitor clicks play (an opt-in hover warm-up can
- *                     preconnect), so no consent manager has anything to block and no banner,
- *                     warning overlay, or black player can ever appear. A drop-in alternative to Smash
- *                     Balloon YouTube Feed for sites running a cookie/consent manager. On click it injects
- *                     a youtube-nocookie.com iframe and pushes a video_play event to dataLayer. Self-
- *                     generates VideoObject JSON-LD inside a CollectionPage/ItemList that merges with the
- *                     site's Organization node. Shortcode [xroad-videos] and block (xroad/videos).
- *                     By Crossroad Media.
+ * Description:       Free video gallery for YouTube, Vimeo and your own files. With the default settings, nothing loads from the video host until a visitor presses play.
  * Version:           2.16.0
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
  * Requires PHP:      7.4
- * Text Domain:       xroad-videos
+ * Text Domain:       xrv-video-gallery
  *
  * ARCHITECTURE (read this first)
  * ------------------------------------------------------------------------------------------------
@@ -109,7 +99,7 @@ function xrv_sanitize_permalink_base( $raw, $fallback = '' ) {
 		$probe = strtolower( trim( $raw, "/ \t" ) );
 		if ( $probe === $front || 0 === strpos( $probe, $front . '/' ) ) {
 			/* translators: %s: the site's permalink front, e.g. "blog". */
-			return new WP_Error( 'xrv_base_has_front', sprintf( __( 'Enter the base without the permalink front "%1$s": type "videos", not "%1$s/videos". Whether the front is part of video URLs is its own setting.', 'xroad-videos' ), $front ) );
+			return new WP_Error( 'xrv_base_has_front', sprintf( __( 'Enter the base without the permalink front "%1$s": type "videos", not "%1$s/videos". Whether the front is part of video URLs is its own setting.', 'xrv-video-gallery' ), $front ) );
 		}
 	}
 	$base = sanitize_title( $raw );
@@ -641,7 +631,7 @@ function xrv_sideload_thumbnail( $post_id, $id, $provider = 'youtube', $candidat
 
 		$attach_id = media_handle_sideload( $file_array, $post_id, get_the_title( $post_id ) );
 		if ( is_wp_error( $attach_id ) ) {
-			@unlink( $tmp ); // download_url's temp file must be cleaned up on failure.
+			wp_delete_file( $tmp ); // download_url's temp file must be cleaned up on failure.
 			$last_error = $attach_id;
 			continue;
 		}
@@ -954,11 +944,14 @@ function xrv_editor_notice( $html ) {
  * matters: do_shortcode() ends with unescape_invalid_shortcodes(), which turns &#91; back into a bare [, which
  * a second pass would then execute (a page builder module running do_shortcode, or the block path, which
  * renders in do_blocks at the_content priority 9, BEFORE do_shortcode at 11). */
+function xrv_brackets( $s ) {
+	return str_replace( array( '[', ']' ), array( '&#091;', '&#093;' ), (string) $s ); // esc_*() keeps these entities as they are
+}
 function xrv_esc_html( $s ) {
-	return str_replace( array( '[', ']' ), array( '&#091;', '&#093;' ), esc_html( (string) $s ) );
+	return esc_html( xrv_brackets( $s ) );
 }
 function xrv_esc_attr( $s ) {
-	return str_replace( array( '[', ']' ), array( '&#091;', '&#093;' ), esc_attr( (string) $s ) );
+	return esc_attr( xrv_brackets( $s ) );
 }
 
 /* 2.11.0: a shortcode / block switch, parsed with the existing list: '0', 'false', 'no', 'off' are off. */
@@ -1039,21 +1032,21 @@ function xrv_root_attrs( $o, $classes = array(), $data = array() ) {
 		'data-consent-decline' => $o['consent_decline'],
 		'data-privacy'         => $o['privacy_url'],
 		'data-preconnect'      => $o['preconnect'] ? '1' : '0',
-		'data-i18n-more'       => __( 'Show more', 'xroad-videos' ),
-		'data-i18n-less'       => __( 'Show less', 'xroad-videos' ),
-		'data-i18n-page'       => __( 'Open video page', 'xroad-videos' ),
-		'data-i18n-close'      => __( 'Close video', 'xroad-videos' ),
+		'data-i18n-more'       => __( 'Show more', 'xrv-video-gallery' ),
+		'data-i18n-less'       => __( 'Show less', 'xrv-video-gallery' ),
+		'data-i18n-page'       => __( 'Open video page', 'xrv-video-gallery' ),
+		'data-i18n-close'      => __( 'Close video', 'xrv-video-gallery' ),
 	), (array) $data );
 	if ( 'cmp' === $o['consent'] ) {
 		$attrs['data-consent-cats'] = $o['consent_cats'];
-		$attrs['data-i18n-cmp']     = __( 'Cookie settings', 'xroad-videos' );
+		$attrs['data-i18n-cmp']     = __( 'Cookie settings', 'xrv-video-gallery' );
 	}
 	// 2.16.0: printed only when the feature is on, so a gallery that uses neither keeps its 2.15.1 markup.
 	if ( ! empty( $o['track_progress'] ) ) { $attrs['data-track'] = '1'; }
 	if ( in_array( $o['cta_when'], array( 'end', 'both' ), true ) ) {
 		$attrs['data-cta-url']    = $o['cta_url'];
 		$attrs['data-cta-label']  = $o['cta_label'];
-		$attrs['data-i18n-again'] = __( 'Watch again', 'xroad-videos' );
+		$attrs['data-i18n-again'] = __( 'Watch again', 'xrv-video-gallery' );
 	}
 	if ( 'geo' === $o['consent'] || 'cmp' === $o['consent'] ) { // cmp uses the region answer only when no banner is found
 		$attrs['data-region-url'] = rest_url( 'xrv/v1/region' );
@@ -1197,7 +1190,7 @@ function xrv_render( $atts = array() ) {
 		unset( $atts['collection'] );
 		if ( null === $cfg ) {
 			/* translators: %s: the collection slug used on the shortcode or block. */
-			return xrv_editor_notice( sprintf( esc_html__( 'XRV: there is no published collection "%s". Check the slug under XRV Video > Collections. Visitors see nothing here.', 'xroad-videos' ), xrv_esc_html( $cslug ) ) );
+			return xrv_editor_notice( sprintf( esc_html__( 'XRV: there is no published collection "%s". Check the slug under XRV Video > Collections. Visitors see nothing here.', 'xrv-video-gallery' ), xrv_esc_html( $cslug ) ) );
 		}
 		$collection_empty = ! empty( $cfg['empty'] ) && ! isset( $atts['ids'] );
 		unset( $cfg['empty'] );
@@ -1425,15 +1418,15 @@ function xrv_render( $atts = array() ) {
 	ob_start();
 	?>
 <div<?php echo xrv_root_attrs( $o, array( 'xrv--' . $layout ), array( 'data-layout' => $layout, 'data-sort' => $o['orderby'] ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- every value escaped in xrv_root_attrs ?>>
-	<?php echo xrv_head_assets_once(); ?>
+	<?php echo xrv_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
 
 	<?php if ( 'library' !== $layout && '' !== $atts['heading'] ) : ?>
-		<h2 class="xrv-section-title"><?php echo xrv_esc_html( $atts['heading'] ); ?></h2>
+		<h2 class="xrv-section-title"><?php echo esc_html( xrv_brackets( $atts['heading'] ) ); ?></h2>
 	<?php endif; ?>
 
 	<?php if ( $show_carousel ) : ?>
 		<?php if ( 'library' === $layout ) : ?><h2 class="xrv-section-title">Featured Videos</h2><?php endif; ?>
-		<?php echo xrv_render_carousel( $featured, $caro_cols, $card_meta, $o ); ?>
+		<?php echo xrv_render_carousel( $featured, $caro_cols, $card_meta, $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 	<?php endif; ?>
 
 	<?php if ( $show_grid ) : ?>
@@ -1448,9 +1441,9 @@ function xrv_render( $atts = array() ) {
 				<div class="xrv-ctrls">
 					<?php if ( 'select' === $filter_ui ) {
 						// Facet filters as compact dropdown selects, grouped with Sort on the right of the bar.
-						echo xrv_render_filter_select( 'series',   'Series',   'xrv_series',   $facet['series'] );
-						echo xrv_render_filter_select( 'audience', 'Audience', 'xrv_audience', $facet['audience'] );
-						echo xrv_render_filter_select( 'topic',    'Topic',    'xrv_topic',    $facet['topic'] );
+						echo xrv_render_filter_select( 'series',   'Series',   'xrv_series',   $facet['series'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+						echo xrv_render_filter_select( 'audience', 'Audience', 'xrv_audience', $facet['audience'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+						echo xrv_render_filter_select( 'topic',    'Topic',    'xrv_topic',    $facet['topic'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
 					} ?>
 					<div class="xrv-sortwrap">
 						<?php $sort_id = wp_unique_id( 'xrv-sort-' ); // per-instance so the label/for pairing survives multiple galleries on one page ?><label for="<?php echo esc_attr( $sort_id ); ?>">Sort</label>
@@ -1469,9 +1462,9 @@ function xrv_render( $atts = array() ) {
 			<?php
 			if ( 'chips' === $filter_ui ) {
 				// Filter chip rows, one per facet, built from the live counts so no empty filter ever shows.
-				echo xrv_render_filter_group( 'series',   'Series',   'xrv_series',   $facet['series'] );
-				echo xrv_render_filter_group( 'audience', 'Audience', 'xrv_audience', $facet['audience'] );
-				echo xrv_render_filter_group( 'topic',    'Topic',    'xrv_topic',    $facet['topic'] );
+				echo xrv_render_filter_group( 'series',   'Series',   'xrv_series',   $facet['series'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+				echo xrv_render_filter_group( 'audience', 'Audience', 'xrv_audience', $facet['audience'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+				echo xrv_render_filter_group( 'topic',    'Topic',    'xrv_topic',    $facet['topic'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
 			}
 			?>
 
@@ -1486,7 +1479,7 @@ function xrv_render( $atts = array() ) {
 				// First card eager + high priority = the LCP image. 2.11.0: cards past per_page are printed with
 				// `hidden`, so a delayed or failed script never flashes the whole library (JS takes over on init).
 				foreach ( $records as $i => $r ) {
-					echo xrv_render_card( $r, $card_meta, 0 === $i, $o + array( 'pos' => $i, 'hidden' => $i >= $per_page ) );
+					echo xrv_render_card( $r, $card_meta, 0 === $i, $o + array( 'pos' => $i, 'hidden' => $i >= $per_page ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
 				}
 				?>
 			</div>
@@ -1499,19 +1492,19 @@ function xrv_render( $atts = array() ) {
 			<div class="xrv-more">
 				<button type="button" class="xrv-loadmore"<?php echo ( $total > $per_page ) ? '' : ' style="display:none"'; ?>>Load More&hellip;</button>
 				<?php if ( $subscribe_url !== '' ) : ?>
-					<a class="xrv-subscribe" href="<?php echo esc_url( $subscribe_url ); ?>" target="_blank" rel="noopener"><svg class="xrv-yt" viewBox="0 0 24 24" aria-hidden="true"><use href="#xrv-i-yt"/></svg> <?php echo xrv_esc_html( $atts['subscribe_label'] ); ?></a>
+					<a class="xrv-subscribe" href="<?php echo esc_url( $subscribe_url ); ?>" target="_blank" rel="noopener"><svg class="xrv-yt" viewBox="0 0 24 24" aria-hidden="true"><use href="#xrv-i-yt"/></svg> <?php echo esc_html( xrv_brackets( $atts['subscribe_label'] ) ); ?></a>
 				<?php endif; ?>
 			</div>
 		</section>
 	<?php endif; ?>
 
-	<?php echo xrv_footer_js_once(); ?>
+	<?php echo xrv_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
 </div>
 	<?php
 	// Emit VideoObject schema for the full set, but only from a layout that shows the grid (so a
 	// standalone carousel does not duplicate the library page's schema).
 	if ( $show_grid ) {
-		echo xrv_schema_jsonld( $records, get_permalink() );
+		echo xrv_schema_jsonld( $records, get_permalink() ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON-LD, hex-encoded in the helper
 	}
 
 	return ob_get_clean();
@@ -1533,7 +1526,7 @@ function xrv_render_carousel( $records, $cols, $card_meta = 'full', $opts = arra
 		<button type="button" class="xrv-caro-arrow xrv-caro-prev" aria-label="Previous videos">&#8249;</button>
 		<div class="xrv-caro-viewport">
 			<div class="xrv-caro-track">
-				<?php foreach ( $records as $i => $r ) { echo xrv_render_card( $r, $card_meta, false, (array) $opts + array( 'pos' => $i ) ); } ?>
+				<?php foreach ( $records as $i => $r ) { echo xrv_render_card( $r, $card_meta, false, (array) $opts + array( 'pos' => $i ) ); } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 			</div>
 		</div>
 		<button type="button" class="xrv-caro-arrow xrv-caro-next" aria-label="More videos">&#8250;</button>
@@ -1588,29 +1581,29 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 	if ( '' !== $ymd ) {
 		$ts = strtotime( $ymd );
 		/* translators: %s: a human time difference such as "2 months". */
-		if ( $ts ) { $when = sprintf( __( '%s ago', 'xroad-videos' ), human_time_diff( $ts ) ); }
+		if ( $ts ) { $when = sprintf( __( '%s ago', 'xrv-video-gallery' ), human_time_diff( $ts ) ); }
 	}
 
 	$desc_full   = (string) $r['desc'];
 	$desc_vis    = ( (int) $o['desc_chars'] > 0 ) ? xrv_trim_desc( $desc_full, (int) $o['desc_chars'] ) : $desc_full;
 	$link_poster = ( 'watch' === $o['thumb_link'] && '' !== $dedicated );
 	/* translators: %s: the video title. */
-	$play_label  = sprintf( __( 'Play video: %s', 'xroad-videos' ), $title );
+	$play_label  = sprintf( __( 'Play video: %s', 'xrv-video-gallery' ), $title );
 	// 2.13.0: the title play button shows only at desktop widths (768px and up; hidden on phones, where the
 	// poster is the play target), so its wording says what a DESKTOP click does: a pop-up with "lightbox" or
 	// "lightbox-desktop", in place with "inline" or "lightbox-mobile".
 	$tp_popup = in_array( ( $o['playback'] ?? 'lightbox' ), array( 'lightbox', 'lightbox-desktop' ), true );
 	/* translators: %s: the video title. */
-	$title_play_label = $tp_popup ? sprintf( __( 'Play %s in a pop-up player', 'xroad-videos' ), $title ) : sprintf( __( 'Play %s', 'xroad-videos' ), $title );
+	$title_play_label = $tp_popup ? sprintf( __( 'Play %s in a pop-up player', 'xrv-video-gallery' ), $title ) : sprintf( __( 'Play %s', 'xrv-video-gallery' ), $title );
 	/* translators: %s: the video title. Starts with the button's visible words (WCAG 2.5.3 Label in Name). */
-	$watch_label      = sprintf( __( 'Watch video: %s', 'xroad-videos' ), $title );
+	$watch_label      = sprintf( __( 'Watch video: %s', 'xrv-video-gallery' ), $title );
 	// The tooltip spells it out for anyone unsure what the little icon does.
-	$title_play_tip   = $tp_popup ? __( 'Play this video in a pop-up window. You stay on this page.', 'xroad-videos' ) : __( 'Play this video here.', 'xroad-videos' );
+	$title_play_tip   = $tp_popup ? __( 'Play this video in a pop-up window. You stay on this page.', 'xrv-video-gallery' ) : __( 'Play this video here.', 'xrv-video-gallery' );
 
 	ob_start();
 	?>
 	<figure class="xrv-card"<?php if ( ! empty( $r['is_short'] ) ) echo ' data-short="1"'; ?><?php if ( ! empty( $o['hidden'] ) ) echo ' hidden'; ?>
-		data-vid="<?php echo xrv_esc_attr( $r['vid'] ); ?>"
+		data-vid="<?php echo esc_attr( xrv_brackets( $r['vid'] ) ); ?>"
 		data-provider="<?php echo esc_attr( $r['provider'] ); ?>"
 		data-hash="<?php echo esc_attr( $r['hash'] ?? '' ); ?>"
 		data-series="<?php echo esc_attr( implode( ' ', $r['series'] ) ); ?>"
@@ -1618,22 +1611,22 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 		data-topic="<?php echo esc_attr( implode( ' ', $r['topic'] ) ); ?>"
 		data-date="<?php echo esc_attr( $r['date_key'] ); ?>"
 		data-seconds="<?php echo (int) ( $r['dur_sec'] ?? 0 ); ?>"
-		data-title="<?php echo xrv_esc_attr( strtolower( $title ) ); ?>"
+		data-title="<?php echo esc_attr( xrv_brackets( strtolower( $title ) ) ); ?>"
 		<?php if ( null !== $o['pos'] ) : ?>data-pos="<?php echo (int) $o['pos']; ?>" <?php endif; ?>
 		<?php if ( isset( $r['cpos'] ) ) : ?>data-cpos="<?php echo (int) $r['cpos']; ?>" <?php endif; ?>
-		<?php if ( '' !== $when ) : ?>data-when="<?php echo xrv_esc_attr( $when ); ?>" <?php endif; ?>
-		<?php if ( '' !== $desc_full ) : ?>data-desc="<?php echo xrv_esc_attr( $desc_full ); ?>" <?php endif; ?>
-		data-search="<?php echo xrv_esc_attr( $r['search'] ); ?>">
+		<?php if ( '' !== $when ) : ?>data-when="<?php echo esc_attr( xrv_brackets( $when ) ); ?>" <?php endif; ?>
+		<?php if ( '' !== $desc_full ) : ?>data-desc="<?php echo esc_attr( xrv_brackets( $desc_full ) ); ?>" <?php endif; ?>
+		data-search="<?php echo esc_attr( xrv_brackets( $r['search'] ) ); ?>">
 		<div class="xrv-frame">
 			<?php if ( $link_poster ) : ?>
-			<a class="xrv-facade no-prefetch" href="<?php echo esc_url( $dedicated ); ?>" draggable="false" aria-label="<?php echo xrv_esc_attr( $play_label ); ?>">
+			<a class="xrv-facade no-prefetch" href="<?php echo esc_url( $dedicated ); ?>" draggable="false" aria-label="<?php echo esc_attr( xrv_brackets( $play_label ) ); ?>">
 			<?php else : ?>
-			<button type="button" class="xrv-facade" aria-label="<?php echo xrv_esc_attr( $play_label ); ?>">
+			<button type="button" class="xrv-facade" aria-label="<?php echo esc_attr( xrv_brackets( $play_label ) ); ?>">
 			<?php endif; ?>
 				<?php if ( $poster !== '' ) : ?>
 					<?php $mobile = $r['poster_mobile'] ?? ''; $use_pic = ( '' !== $mobile && empty( $r['is_short'] ) ); ?>
 					<?php if ( $use_pic ) : ?><picture><source media="(max-width: 600px)" srcset="<?php echo esc_url( $mobile ); ?>"><?php endif; ?>
-					<img class="xrv-thumb" src="<?php echo esc_url( $poster ); ?>"<?php if ( ! empty( $r['poster_srcset'] ) ) : ?> srcset="<?php echo esc_attr( $r['poster_srcset'] ); ?>" sizes="<?php echo esc_attr( $r['poster_sizes'] ); ?>"<?php endif; ?> width="480" height="360" loading="<?php echo $eager ? 'eager' : 'lazy'; ?>"<?php echo $eager ? ' fetchpriority="high"' : ''; ?> decoding="async" alt="<?php echo xrv_esc_attr( $title ); ?>"><?php if ( $use_pic ) : ?></picture><?php endif; ?>
+					<img class="xrv-thumb" src="<?php echo esc_url( $poster ); ?>"<?php if ( ! empty( $r['poster_srcset'] ) ) : ?> srcset="<?php echo esc_attr( $r['poster_srcset'] ); ?>" sizes="<?php echo esc_attr( $r['poster_sizes'] ); ?>"<?php endif; ?> width="480" height="360" loading="<?php echo $eager ? 'eager' : 'lazy'; ?>"<?php echo $eager ? ' fetchpriority="high"' : ''; ?> decoding="async" alt="<?php echo esc_attr( xrv_brackets( $title ) ); ?>"><?php if ( $use_pic ) : ?></picture><?php endif; ?>
 				<?php else : ?>
 					<span class="xrv-thumb xrv-thumb--ph" aria-hidden="true"></span>
 				<?php endif; ?>
@@ -1644,17 +1637,17 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 			<?php echo $link_poster ? '</a>' : '</button>'; ?>
 		</div>
 		<figcaption class="xrv-cap">
-			<h3 class="xrv-title"><?php if ( $dedicated !== '' ) : ?><a class="xrv-title-link" href="<?php echo esc_url( $dedicated ); ?>"><?php echo xrv_esc_html( $title ); ?></a><?php else : echo xrv_esc_html( $title ); endif; ?><?php
+			<h3 class="xrv-title"><?php if ( $dedicated !== '' ) : ?><a class="xrv-title-link" href="<?php echo esc_url( $dedicated ); ?>"><?php echo esc_html( xrv_brackets( $title ) ); ?></a><?php else : echo esc_html( xrv_brackets( $title ) ); endif; ?><?php
 				// 2.13.0: a play button beside the title; the title itself stays a crawlable link to the video page.
-				if ( ! empty( $o['title_play'] ) && empty( $o['watch_button'] ) ) : ?> <button type="button" class="xrv-title-play<?php echo $tp_popup ? ' xrv-title-play--popup' : ''; ?>" aria-label="<?php echo xrv_esc_attr( $title_play_label ); ?>" data-tip="<?php echo xrv_esc_attr( $title_play_tip ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg></button><?php endif; ?></h3>
-			<?php if ( ! empty( $o['card_date'] ) && '' !== $ymd ) { echo xrv_card_date_html( $ymd ); } ?>
+				if ( ! empty( $o['title_play'] ) && empty( $o['watch_button'] ) ) : ?> <button type="button" class="xrv-title-play<?php echo $tp_popup ? ' xrv-title-play--popup' : ''; ?>" aria-label="<?php echo esc_attr( xrv_brackets( $title_play_label ) ); ?>" data-tip="<?php echo esc_attr( xrv_brackets( $title_play_tip ) ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg></button><?php endif; ?></h3>
+			<?php if ( ! empty( $o['card_date'] ) && '' !== $ymd ) { echo xrv_card_date_html( $ymd ); } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 			<?php if ( 'title' !== $meta && '' !== $desc_full ) : ?>
 				<?php if ( 'rich' === $o['desc_mode'] ) : ?><p class="xrv-desc xrv-desc--rich"><?php echo xrv_rich_desc_html( $desc_full ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped then wp_kses'd in the helper ?></p>
-				<?php else : ?><p class="xrv-desc"><?php echo xrv_esc_html( $desc_vis ); ?></p><?php endif; ?>
+				<?php else : ?><p class="xrv-desc"><?php echo esc_html( xrv_brackets( $desc_vis ) ); ?></p><?php endif; ?>
 			<?php endif; ?>
-			<?php if ( 'full' === $meta && $tags_html !== '' ) : ?><p class="xrv-tags"><?php echo $tags_html; ?></p><?php endif; ?>
+			<?php if ( 'full' === $meta && $tags_html !== '' ) : ?><p class="xrv-tags"><?php echo $tags_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- each name is escaped above ?></p><?php endif; ?>
 			<?php // 2.14.0: a labelled play button, pinned to the bottom of the card so buttons line up across a row. ?>
-			<?php if ( ! empty( $o['watch_button'] ) ) : ?><div class="xrv-watch"><button type="button" class="xrv-watch-btn" aria-label="<?php echo xrv_esc_attr( $watch_label ); ?>" data-tip="<?php echo xrv_esc_attr( $title_play_tip ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg><span><?php esc_html_e( 'Watch video', 'xroad-videos' ); ?></span></button></div><?php endif; ?>
+			<?php if ( ! empty( $o['watch_button'] ) ) : ?><div class="xrv-watch"><button type="button" class="xrv-watch-btn" aria-label="<?php echo esc_attr( xrv_brackets( $watch_label ) ); ?>" data-tip="<?php echo esc_attr( xrv_brackets( $title_play_tip ) ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg><span><?php esc_html_e( 'Watch video', 'xrv-video-gallery' ); ?></span></button></div><?php endif; ?>
 		</figcaption>
 	</figure>
 	<?php
@@ -1972,7 +1965,7 @@ function xrv_chapters_html( $post_id, $provider ) {
 	if ( ! $starts ) { return ''; }
 	$link = in_array( $provider, array( 'youtube', 'vimeo', 'file' ), true );
 	$page = (string) get_permalink( $post_id );
-	$out  = '<nav class="xrv-chapters" aria-label="' . esc_attr__( 'Video chapters', 'xroad-videos' ) . '"><p class="xrv-chapters__title">' . esc_html__( 'Chapters', 'xroad-videos' ) . '</p><ol>';
+	$out  = '<nav class="xrv-chapters" aria-label="' . esc_attr__( 'Video chapters', 'xrv-video-gallery' ) . '"><p class="xrv-chapters__title">' . esc_html__( 'Chapters', 'xrv-video-gallery' ) . '</p><ol>';
 	foreach ( $starts as $c ) {
 		$at    = (int) $c['start'];
 		$clock = $at >= 3600 ? sprintf( '%d:%02d:%02d', intdiv( $at, 3600 ), intdiv( $at % 3600, 60 ), $at % 60 ) : sprintf( '%d:%02d', intdiv( $at, 60 ), $at % 60 );
@@ -3849,9 +3842,9 @@ function xrv_render_single( $post_id, $playback = 'inline', $args = array() ) {
 	ob_start();
 	?>
 <div<?php echo xrv_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_root_attrs ?>>
-	<?php echo xrv_head_assets_once(); ?>
+	<?php echo xrv_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
 	<div class="xrv-grid" style="column-count:1">
-		<?php echo xrv_render_card( $r, $meta, ! empty( $args['watch'] ), array( 'title_play' => false, 'watch_button' => false ) + $o ); ?>
+		<?php echo xrv_render_card( $r, $meta, ! empty( $args['watch'] ), array( 'title_play' => false, 'watch_button' => false ) + $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 	</div>
 	<?php
 	if ( ! empty( $args['watch'] ) ) { // a video's own page only
@@ -3860,10 +3853,10 @@ function xrv_render_single( $post_id, $playback = 'inline', $args = array() ) {
 		if ( ! empty( $settings['watch_chapters'] ) ) { echo xrv_chapters_html( $post_id, $provider ); } // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in the helper
 	}
 	?>
-	<?php echo xrv_footer_js_once(); ?>
+	<?php echo xrv_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
 </div>
 	<?php
-	echo xrv_single_video_schema( $post_id ); // standalone rich VideoObject (not the CollectionPage wrapper)
+	echo xrv_single_video_schema( $post_id ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON-LD, hex-encoded in the helper. standalone rich VideoObject (not the CollectionPage wrapper)
 	return ob_get_clean();
 }
 
@@ -3959,11 +3952,11 @@ function xrv_render_single_url( $url, $playback = 'inline', $poster_attr = '', $
 	ob_start();
 	?>
 <div<?php echo xrv_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_root_attrs ?>>
-	<?php echo xrv_head_assets_once(); ?>
+	<?php echo xrv_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
 	<div class="xrv-grid" style="column-count:1">
-		<?php echo xrv_render_card( $r, 'full', false, array( 'title_play' => false, 'watch_button' => false ) + $o ); ?>
+		<?php echo xrv_render_card( $r, 'full', false, array( 'title_play' => false, 'watch_button' => false ) + $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 	</div>
-	<?php echo xrv_footer_js_once(); ?>
+	<?php echo xrv_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
 </div>
 	<?php
 	return ob_get_clean();
@@ -4055,8 +4048,8 @@ function xrvc_render_build_box( $post ) {
 	echo '</select></p>';
 
 	// 2.11.0: Order. Curated = the hand-picked order above; Newest / Oldest / Title re-sort the same videos.
-	echo '<p style="margin:14px 0 0"><label for="_xrvc_orderby" style="font-weight:600;display:block;margin-bottom:4px">' . esc_html__( 'Order', 'xroad-videos' ) . '</label><select id="_xrvc_orderby" name="_xrvc_orderby">';
-	foreach ( array( '' => __( 'Site default', 'xroad-videos' ), 'curated' => __( 'Curated (the order above)', 'xroad-videos' ), 'newest' => __( 'Newest first', 'xroad-videos' ), 'oldest' => __( 'Oldest first', 'xroad-videos' ), 'title' => __( 'Title (A to Z)', 'xroad-videos' ) ) as $v => $l ) {
+	echo '<p style="margin:14px 0 0"><label for="_xrvc_orderby" style="font-weight:600;display:block;margin-bottom:4px">' . esc_html__( 'Order', 'xrv-video-gallery' ) . '</label><select id="_xrvc_orderby" name="_xrvc_orderby">';
+	foreach ( array( '' => __( 'Site default', 'xrv-video-gallery' ), 'curated' => __( 'Curated (the order above)', 'xrv-video-gallery' ), 'newest' => __( 'Newest first', 'xrv-video-gallery' ), 'oldest' => __( 'Oldest first', 'xrv-video-gallery' ), 'title' => __( 'Title (A to Z)', 'xrv-video-gallery' ) ) as $v => $l ) {
 		echo '<option value="' . esc_attr( $v ) . '"' . selected( $orderby, $v, false ) . '>' . esc_html( $l ) . '</option>';
 	}
 	echo '</select></p>';
@@ -4312,16 +4305,16 @@ function xrv_render_meta_box( $post ) {
 		$ded_set  = xrv_get_settings();
 		$ded_code = ( 302 === (int) $ded_set['dedicated_status'] ) ? 302 : 301;
 		if ( xrv_is_same_url( $ded_target, (string) get_permalink( $post->ID ) ) ) {
-			$ded_what = esc_html__( 'This is the video\'s own address, so the address has not been handed over yet: the page that lives there today keeps serving it and XRV steps aside (XRV serves it only when nothing else lives there). Hand it over with wp xrv handover.', 'xroad-videos' );
+			$ded_what = esc_html__( 'This is the video\'s own address, so the address has not been handed over yet: the page that lives there today keeps serving it and XRV steps aside (XRV serves it only when nothing else lives there). Hand it over with wp xrv handover.', 'xrv-video-gallery' );
 		} else {
 			/* translators: %d: HTTP redirect status code, 301 or 302. */
-			$ded_what = esc_html( sprintf( __( 'This video\'s own address redirects here with a %d (Settings, Dedicated URL redirect; the xrv_dedicated_redirect_status filter can change it per video), and the gallery card title links here. It takes priority over the watch page checkbox and the slug above.', 'xroad-videos' ), $ded_code ) );
+			$ded_what = esc_html( sprintf( __( 'This video\'s own address redirects here with a %d (Settings, Dedicated URL redirect; the xrv_dedicated_redirect_status filter can change it per video), and the gallery card title links here. It takes priority over the watch page checkbox and the slug above.', 'xrv-video-gallery' ), $ded_code ) );
 		}
 		echo '<div class="xrv-media-field" style="margin:0 0 16px;padding:12px;border:1px solid #f3d199;border-left:4px solid var(--xr-orange);border-radius:10px;background:#fff8ef">'
-			. '<div style="font-weight:600;font-size:13px;margin-bottom:6px">' . esc_html__( 'Dedicated URL (read-only)', 'xroad-videos' ) . '</div>'
+			. '<div style="font-weight:600;font-size:13px;margin-bottom:6px">' . esc_html__( 'Dedicated URL (read-only)', 'xrv-video-gallery' ) . '</div>'
 			. '<p style="margin:0 0 6px;word-break:break-all"><a href="' . esc_url( $ded_target ) . '" target="_blank" rel="noopener">' . esc_html( $ded_target ) . '</a></p>'
 			. '<p style="margin:0 0 6px;font-size:12px">' . $ded_what . '</p>' // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above
-			. '<p style="margin:0;color:#787c82;font-size:12px">' . esc_html__( 'Set by an import or WP-CLI (meta key _xrv_dedicated_url). There is no field for it here.', 'xroad-videos' ) . '</p>'
+			. '<p style="margin:0;color:#787c82;font-size:12px">' . esc_html__( 'Set by an import or WP-CLI (meta key _xrv_dedicated_url). There is no field for it here.', 'xrv-video-gallery' ) . '</p>'
 			. '</div>';
 	}
 
@@ -4901,13 +4894,12 @@ function xrv_lock_acquire( $owner, $cmd = '' ) {
 	$owner = (string) $owner;
 	$now   = time();
 	$val   = wp_json_encode( array( 'owner' => $owner, 'cmd' => (string) $cmd, 'started' => $now, 'heartbeat' => $now ) );
-	$sql   = "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')";
-	if ( 1 === (int) $wpdb->query( $wpdb->prepare( $sql, 'xrv_lock', $val ) ) ) {
+	if ( 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrv_lock', $val ) ) ) {
 		return true;
 	}
 	$cur = xrv_lock_read();
 	if ( null === $cur ) { // released between our INSERT and the read: try once more
-		return 1 === (int) $wpdb->query( $wpdb->prepare( $sql, 'xrv_lock', $val ) ) ? true : (array) xrv_lock_read();
+		return 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrv_lock', $val ) ) ? true : (array) xrv_lock_read();
 	}
 	if ( $owner === (string) $cur['owner'] ) {
 		xrv_lock_heartbeat( $owner );
@@ -4920,7 +4912,7 @@ function xrv_lock_acquire( $owner, $cmd = '' ) {
 	// Stale: delete only the exact row we judged stale (a live owner's heartbeat changes it), then insert.
 	$old = isset( $cur['raw'] ) ? $cur['raw'] : (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'xrv_lock' ) );
 	$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", 'xrv_lock', $old ) );
-	return 1 === (int) $wpdb->query( $wpdb->prepare( $sql, 'xrv_lock', $val ) ) ? true : (array) xrv_lock_read();
+	return 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrv_lock', $val ) ) ? true : (array) xrv_lock_read();
 }
 
 /* Refresh the heartbeat. Returns false when the caller no longer owns the lock (it was taken over). */
@@ -4959,7 +4951,7 @@ function xrv_sync_run( $report_busy = false ) {
 	$got   = xrv_lock_acquire( $owner, 'sync' );
 	if ( true !== $got ) {
 		if ( true === $report_busy ) {
-			return new WP_Error( 'xrv_sync_busy', __( 'Another sync or WP-CLI run is changing the library right now.', 'xroad-videos' ), is_array( $got ) ? $got : array() );
+			return new WP_Error( 'xrv_sync_busy', __( 'Another sync or WP-CLI run is changing the library right now.', 'xrv-video-gallery' ), is_array( $got ) ? $got : array() );
 		}
 		$last = get_option( 'xrv_sync_last', array() );
 		return is_array( $last ) ? $last : array();
@@ -5027,7 +5019,7 @@ function xrv_sync_perform( $owner = '' ) {
 	$res = array( 'time' => current_time( 'mysql' ), 'ok' => false, 'checked' => 0, 'added' => 0, 'titles' => array(), 'msg' => '', 'skipped' => 0, 'deferred' => 0, 'api_msg' => '' );
 
 	if ( '' === $url ) {
-		$res['msg'] = __( 'Needs a channel or playlist URL.', 'xroad-videos' );
+		$res['msg'] = __( 'Needs a channel or playlist URL.', 'xrv-video-gallery' );
 		update_option( 'xrv_sync_last', $res ); return $res;
 	}
 
@@ -5065,7 +5057,7 @@ function xrv_sync_perform( $owner = '' ) {
 			$res['deferred'] = count( $new );
 			$res['api_msg']  = $meta->get_error_message();
 			/* translators: %s: the error message returned by the YouTube Data API. */
-			$res['msg']      = sprintf( __( 'Could not read video details from YouTube (%s). Nothing was added; the new videos will be retried on the next run.', 'xroad-videos' ), $res['api_msg'] );
+			$res['msg']      = sprintf( __( 'Could not read video details from YouTube (%s). Nothing was added; the new videos will be retried on the next run.', 'xrv-video-gallery' ), $res['api_msg'] );
 			update_option( 'xrv_sync_last', $res ); return $res;
 		}
 		$status    = 'draft' === strtolower( trim( (string) $s['sync_status'] ) ) ? 'draft' : 'publish';
@@ -5118,13 +5110,13 @@ function xrv_sync_perform( $owner = '' ) {
 			// Still ours? A stale-lock takeover means another writer now owns the library: stop, retry the rest.
 			if ( '' !== (string) $owner && ! xrv_lock_heartbeat( $owner ) ) {
 				$res['deferred'] += count( $new ) - $i - 1;
-				$res['msg']       = __( 'Stopped early: another run took over the library lock. The remaining videos will be retried on the next run.', 'xroad-videos' );
+				$res['msg']       = __( 'Stopped early: another run took over the library lock. The remaining videos will be retried on the next run.', 'xrv-video-gallery' );
 				break;
 			}
 		}
 		if ( $missing ) {
 			/* translators: %s: comma-separated YouTube video IDs. */
-			$res['api_msg'] = sprintf( __( 'YouTube returned no usable details for %s; retrying on the next run.', 'xroad-videos' ), implode( ', ', array_slice( $missing, 0, 10 ) ) );
+			$res['api_msg'] = sprintf( __( 'YouTube returned no usable details for %s; retrying on the next run.', 'xrv-video-gallery' ), implode( ', ', array_slice( $missing, 0, 10 ) ) );
 		}
 	}
 
@@ -5248,6 +5240,16 @@ function xrv_admin_icon( $name ) {
 	return '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">' . $d . '</svg>';
 }
 
+/* The tags XRV's own admin headings and icons use, for wp_kses(): post HTML plus inline SVG. */
+function xrv_admin_tags() {
+	static $tags = null;
+	if ( null === $tags ) {
+		$svg  = array_fill_keys( array( 'class', 'style', 'viewbox', 'width', 'height', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'aria-hidden', 'focusable', 'role', 'aria-label', 'd', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx' ), true );
+		$tags = array_merge( wp_kses_allowed_html( 'post' ), array_fill_keys( array( 'svg', 'path', 'line', 'circle', 'rect' ), $svg ) );
+	}
+	return $tags;
+}
+
 /* Card section header: icon chip + title, with an optional one-line subtitle below it. */
 function xrv_card_head( $id, $icon, $title, $sub = '' ) {
 	$h = '<h2 class="title" id="' . esc_attr( $id ) . '"><span class="xrv-ico">' . xrv_admin_icon( $icon ) . '</span>' . esc_html( $title ) . '</h2>';
@@ -5263,7 +5265,7 @@ function xrv_help( $question, $answer, $open = false ) {
 
 /* Render a whole "Questions & answers" card from a [question => answer-html] map. */
 function xrv_faq_card( $id, $title, array $items ) {
-	echo '<div class="xrv-card xrv-faq">' . xrv_card_head( $id, 'help', $title, 'Click a question to expand the answer.' );
+	echo '<div class="xrv-card xrv-faq">' . wp_kses( xrv_card_head( $id, 'help', $title, 'Click a question to expand the answer.' ), xrv_admin_tags() );
 	foreach ( $items as $q => $a ) { echo xrv_help( $q, $a ); } // phpcs:ignore WordPress.Security.EscapeOutput -- helper escapes the question; answers are static admin copy.
 	echo '</div>';
 }
@@ -5401,14 +5403,14 @@ function xrv_render_settings_page() {
 		<?php echo xrv_admin_css(); // phpcs:ignore WordPress.Security.EscapeOutput -- static, controlled CSS ?>
 		<?php xrv_admin_header( 'Privacy-first video gallery', 'XRV <b>Settings</b>', 'Site-wide <strong>defaults</strong> for every gallery. Anything set directly on a <code>[xroad-videos]</code> shortcode or the block overrides what you choose here.' ); ?>
 		<nav class="xrv-nav" aria-label="Settings sections">
-			<a href="#xrv-sec-privacy"><?php echo xrv_admin_icon( 'shield' ); ?> Privacy &amp; consent</a>
-			<a href="#xrv-sec-browse"><?php echo xrv_admin_icon( 'sliders' ); ?> Browse</a>
-			<a href="#xrv-sec-api"><?php echo xrv_admin_icon( 'key' ); ?> API key</a>
-			<a href="#xrv-sec-appearance"><?php echo xrv_admin_icon( 'image' ); ?> Appearance</a>
-			<a href="#xrv-sec-sync"><?php echo xrv_admin_icon( 'sync' ); ?> Auto-sync</a>
-			<a href="#xrv-sec-urls"><?php echo xrv_admin_icon( 'link' ); ?> URLs</a>
-			<a href="#xrv-sec-watch"><?php echo xrv_admin_icon( 'play' ); ?> Watch pages</a>
-			<a href="#xrv-sec-faq"><?php echo xrv_admin_icon( 'help' ); ?> Help</a>
+			<a href="#xrv-sec-privacy"><?php echo wp_kses( xrv_admin_icon( 'shield' ), xrv_admin_tags() ); ?> Privacy &amp; consent</a>
+			<a href="#xrv-sec-browse"><?php echo wp_kses( xrv_admin_icon( 'sliders' ), xrv_admin_tags() ); ?> Browse</a>
+			<a href="#xrv-sec-api"><?php echo wp_kses( xrv_admin_icon( 'key' ), xrv_admin_tags() ); ?> API key</a>
+			<a href="#xrv-sec-appearance"><?php echo wp_kses( xrv_admin_icon( 'image' ), xrv_admin_tags() ); ?> Appearance</a>
+			<a href="#xrv-sec-sync"><?php echo wp_kses( xrv_admin_icon( 'sync' ), xrv_admin_tags() ); ?> Auto-sync</a>
+			<a href="#xrv-sec-urls"><?php echo wp_kses( xrv_admin_icon( 'link' ), xrv_admin_tags() ); ?> URLs</a>
+			<a href="#xrv-sec-watch"><?php echo wp_kses( xrv_admin_icon( 'play' ), xrv_admin_tags() ); ?> Watch pages</a>
+			<a href="#xrv-sec-faq"><?php echo wp_kses( xrv_admin_icon( 'help' ), xrv_admin_tags() ); ?> Help</a>
 		</nav>
 		<script>
 		/* Scroll-spy: highlight the nav pill for the section currently in view. */
@@ -5423,7 +5425,7 @@ function xrv_render_settings_page() {
 		<form method="post" action="options.php">
 			<?php settings_fields( 'xrv_settings_group' ); ?>
 
-			<div class="xrv-card"><h2 class="title" id="xrv-sec-privacy"><span class="xrv-ico"><?php echo xrv_admin_icon( 'shield' ); ?></span>Privacy &amp; consent</h2>
+			<div class="xrv-card"><h2 class="title" id="xrv-sec-privacy"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'shield' ), xrv_admin_tags() ); ?></span>Privacy &amp; consent</h2>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row">Edge check</th>
@@ -5492,7 +5494,7 @@ function xrv_render_settings_page() {
 							$cf_icon = ( 'HTTP_CF_IPCOUNTRY' === $g['header'] )
 								? '<svg width="18" height="18" viewBox="0 0 24 24" style="vertical-align:-4px;margin-right:3px" aria-hidden="true"><path fill="#F6821F" d="M19.35 10.04A7.49 7.49 0 0 0 12 4 7.5 7.5 0 0 0 5.04 8.73 6 6 0 0 0 6 20h13a5 5 0 0 0 .35-9.96z"/></svg>'
 								: '';
-							echo '<p style="margin:.2em 0"><span style="color:#007a53;font-weight:600">&#10003; Detected: ' . esc_html( $g['country'] ) . '</span> via ' . $cf_icon . '<strong>' . esc_html( $g['source'] ) . '</strong> <code>' . esc_html( $g['header'] ) . '</code></p>';
+							echo '<p style="margin:.2em 0"><span style="color:#007a53;font-weight:600">&#10003; Detected: ' . esc_html( $g['country'] ) . '</span> via ' . wp_kses( $cf_icon, xrv_admin_tags() ) . '<strong>' . esc_html( $g['source'] ) . '</strong> <code>' . esc_html( $g['header'] ) . '</code></p>';
 							echo '<p class="description">This request resolved to <strong>' . esc_html( $g['country'] ) . '</strong>, so in <strong>Global</strong> mode a visitor here ' . ( xrv_is_consent_region( $g['country'] ) ? 'would see the opt-in prompt' : 'would play in one click' ) . '. Geolocation is read per-visitor at runtime, so the page stays fully cacheable.</p>';
 						} else {
 							echo '<p style="margin:.2em 0"><span style="color:#b32d2e;font-weight:600">&#9888; No visitor-country header detected on this server.</span></p>';
@@ -5516,15 +5518,15 @@ function xrv_render_settings_page() {
 							<option value="off"    <?php selected( $s['consent_notice'], 'off' ); ?>>Facade only (no prompt)</option>
 						</select>
 						<p class="description" style="max-width:760px">
-							<?php echo wp_kses_post( __( '<strong>All three modes are cookie-free until the click.</strong> With the default settings the player makes no request, cookie, or connection to YouTube until a visitor presses play. (The opt-in <em>Warm-up on hover</em> below is the one exception: it opens a connection, with no cookies, when a visitor hovers or tabs to a video.) This setting only adds an extra consent prompt on top of that, so &ldquo;Facade only&rdquo; is still privacy-safe; it just skips the prompt.', 'xroad-videos' ) ); ?>
+							<?php echo wp_kses_post( __( '<strong>All three modes are cookie-free until the click.</strong> With the default settings the player makes no request, cookie, or connection to YouTube until a visitor presses play. (The opt-in <em>Warm-up on hover</em> below is the one exception: it opens a connection, with no cookies, when a visitor hovers or tabs to a video.) This setting only adds an extra consent prompt on top of that, so &ldquo;Facade only&rdquo; is still privacy-safe; it just skips the prompt.', 'xrv-video-gallery' ) ); ?>
 						</p>
 						<details class="xrv-help">
 							<summary>How the modes differ (GDPR / CCPA)</summary>
 						<ul class="description" style="max-width:760px;list-style:disc;margin-left:1.4em">
-							<li><?php echo wp_kses_post( __( '<strong>Global</strong> (recommended): adapts to the visitor\'s region. Visitors in the EU, UK, EEA, or Switzerland get a dismissible opt-in "Load video" prompt before anything loads (GDPR / ePrivacy), and their browser makes <strong>zero</strong> contact with any Google domain until they accept (<em>Warm-up on hover</em> is suppressed for them even when it is on). Everyone else, including US / California visitors, plays in one click; because the facade shares no data with YouTube until that click, this meets the US notice-and-opt-out model (CCPA / CPRA) without adding friction. Region is detected from an edge country header (see <strong>Geo source</strong> above).', 'xroad-videos' ) ); ?></li>
-							<li><?php echo wp_kses_post( __( '<strong>Follow the cookie banner</strong>: uses the visitor\'s choice in the site\'s CookieYes banner, wherever they are. If every category in <em>Banner categories</em> is granted, the video plays in one click; if the visitor declined or has not answered yet, they get the "Load video" prompt, with a link back to the banner\'s settings. The choice is read at each click, so changing it in the banner applies at once. On pages with no CookieYes banner it behaves exactly like Global.', 'xroad-videos' ) ); ?></li>
+							<li><?php echo wp_kses_post( __( '<strong>Global</strong> (recommended): adapts to the visitor\'s region. Visitors in the EU, UK, EEA, or Switzerland get a dismissible opt-in "Load video" prompt before anything loads (GDPR / ePrivacy), and their browser makes <strong>zero</strong> contact with any Google domain until they accept (<em>Warm-up on hover</em> is suppressed for them even when it is on). Everyone else, including US / California visitors, plays in one click; because the facade shares no data with YouTube until that click, this meets the US notice-and-opt-out model (CCPA / CPRA) without adding friction. Region is detected from an edge country header (see <strong>Geo source</strong> above).', 'xrv-video-gallery' ) ); ?></li>
+							<li><?php echo wp_kses_post( __( '<strong>Follow the cookie banner</strong>: uses the visitor\'s choice in the site\'s CookieYes banner, wherever they are. If every category in <em>Banner categories</em> is granted, the video plays in one click; if the visitor declined or has not answered yet, they get the "Load video" prompt, with a link back to the banner\'s settings. The choice is read at each click, so changing it in the banner applies at once. On pages with no CookieYes banner it behaves exactly like Global.', 'xrv-video-gallery' ) ); ?></li>
 							<li><strong>Strict GDPR</strong>: the dismissible opt-in prompt and zero-contact guarantee for <strong>every</strong> visitor worldwide, regardless of region. The most defensible posture; slightly slower first play.</li>
-							<li><?php echo wp_kses_post( __( '<strong>Facade only</strong>: no prompt or notice. The click-to-load facade still applies (no YouTube contact until a click, or until a hover if <em>Warm-up on hover</em> is on), but the plugin adds no consent layer. Use only where you handle consent elsewhere or do not serve regulated regions.', 'xroad-videos' ) ); ?></li>
+							<li><?php echo wp_kses_post( __( '<strong>Facade only</strong>: no prompt or notice. The click-to-load facade still applies (no YouTube contact until a click, or until a hover if <em>Warm-up on hover</em> is on), but the plugin adds no consent layer. Use only where you handle consent elsewhere or do not serve regulated regions.', 'xrv-video-gallery' ) ); ?></li>
 						</ul>
 						<p class="description" style="max-width:760px">
 							The opt-in prompt is declinable (× or "No thanks"), so refusing is as easy as accepting, and the click is the consent that loads the embed. Global mode reads a visitor-country header from your edge/CDN; if none is present it fails safe by prompting everyone, and the <code>xrv_consent_required</code> filter can override the region logic.<br>
@@ -5534,24 +5536,24 @@ function xrv_render_settings_page() {
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-ccats"><?php esc_html_e( 'Banner categories', 'xroad-videos' ); ?></label></th>
+					<th scope="row"><label for="xrv-ccats"><?php esc_html_e( 'Banner categories', 'xrv-video-gallery' ); ?></label></th>
 					<td>
 						<input type="text" id="xrv-ccats" name="xrv_settings[consent_categories]" value="<?php echo esc_attr( $s['consent_categories'] ); ?>" class="regular-text">
 						<?php
 						$cky_on = function_exists( 'is_plugin_active' ) && is_plugin_active( 'cookie-law-info/cookie-law-info.php' );
 						echo $cky_on
-							? ' <span style="color:#007a53;font-weight:600">&#10003; ' . esc_html__( 'CookieYes plugin active', 'xroad-videos' ) . '</span>'
-							: ' <span class="description">' . esc_html__( 'CookieYes plugin not found (a CookieYes script added another way also works)', 'xroad-videos' ) . '</span>';
+							? ' <span style="color:#007a53;font-weight:600">&#10003; ' . esc_html__( 'CookieYes plugin active', 'xrv-video-gallery' ) . '</span>'
+							: ' <span class="description">' . esc_html__( 'CookieYes plugin not found (a CookieYes script added another way also works)', 'xrv-video-gallery' ) . '</span>';
 						?>
-						<p class="description" style="max-width:760px"><?php esc_html_e( 'Used by "Follow the cookie banner". The CookieYes categories a visitor must ALL accept before a video plays in one click, separated by commas. Match how the CookieYes account classifies YouTube (CookieYes > Cookie Manager), for example functional.', 'xroad-videos' ); ?></p>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'Used by "Follow the cookie banner". The CookieYes categories a visitor must ALL accept before a video plays in one click, separated by commas. Match how the CookieYes account classifies YouTube (CookieYes > Cookie Manager), for example functional.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><?php esc_html_e( 'Warm-up on hover', 'xroad-videos' ); ?></th>
+					<th scope="row"><?php esc_html_e( 'Warm-up on hover', 'xrv-video-gallery' ); ?></th>
 					<td>
 						<input type="hidden" name="xrv_settings[preconnect]" value="0">
-						<label><input type="checkbox" name="xrv_settings[preconnect]" value="1" <?php checked( ! empty( $s['preconnect'] ) ); ?>> <?php esc_html_e( 'Open a connection to the video host when a visitor hovers or tabs to a video', 'xroad-videos' ); ?></label>
-						<p class="description" style="max-width:760px"><?php esc_html_e( 'Off by default (2.11.0). When on, hovering a card, or moving keyboard focus onto it, makes the browser open a DNS and TLS connection to the video host (for example youtube-nocookie.com) a moment before the click, so the player starts slightly faster. No cookies are sent, but the host does see the visitor\'s IP address before any click. It is never made while a consent prompt is required (Strict, or Global for EU / UK / EEA / Swiss visitors). Leave it off for a strict zero-contact-before-click posture.', 'xroad-videos' ); ?></p>
+						<label><input type="checkbox" name="xrv_settings[preconnect]" value="1" <?php checked( ! empty( $s['preconnect'] ) ); ?>> <?php esc_html_e( 'Open a connection to the video host when a visitor hovers or tabs to a video', 'xrv-video-gallery' ); ?></label>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'Off by default (2.11.0). When on, hovering a card, or moving keyboard focus onto it, makes the browser open a DNS and TLS connection to the video host (for example youtube-nocookie.com) a moment before the click, so the player starts slightly faster. No cookies are sent, but the host does see the visitor\'s IP address before any click. It is never made while a consent prompt is required (Strict, or Global for EU / UK / EEA / Swiss visitors). Leave it off for a strict zero-contact-before-click posture.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
@@ -5575,7 +5577,7 @@ function xrv_render_settings_page() {
 			</table>
 
 			</div>
-				<div class="xrv-card"><h2 class="title" id="xrv-sec-browse"><span class="xrv-ico"><?php echo xrv_admin_icon( 'sliders' ); ?></span>Browse defaults</h2>
+				<div class="xrv-card"><h2 class="title" id="xrv-sec-browse"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'sliders' ), xrv_admin_tags() ); ?></span>Browse defaults</h2>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row"><label for="xrv-playback">Play videos in</label></th>
@@ -5594,40 +5596,40 @@ function xrv_render_settings_page() {
 					<td>
 						<input type="hidden" name="xrv_settings[lightbox_details]" value="0">
 						<label><input type="checkbox" name="xrv_settings[lightbox_details]" value="1" <?php checked( ! empty( $s['lightbox_details'] ) ); ?>> Show the title, date &amp; a collapsible description below the player in the lightbox</label>
-						<p class="description" style="max-width:760px"><?php echo wp_kses_post( __( 'Mirrors the watch-page caption (title, &ldquo;2 months ago&rdquo;, and the description). Applies to lightbox playback only; inline playback already shows this beneath the card.', 'xroad-videos' ) ); ?></p>
+						<p class="description" style="max-width:760px"><?php echo wp_kses_post( __( 'Mirrors the watch-page caption (title, &ldquo;2 months ago&rdquo;, and the description). Applies to lightbox playback only; inline playback already shows this beneath the card.', 'xrv-video-gallery' ) ); ?></p>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-lbdesc"><?php esc_html_e( 'Lightbox description', 'xroad-videos' ); ?></label></th>
+					<th scope="row"><label for="xrv-lbdesc"><?php esc_html_e( 'Lightbox description', 'xrv-video-gallery' ); ?></label></th>
 					<td>
 						<select id="xrv-lbdesc" name="xrv_settings[lightbox_desc]">
-							<option value="collapsed" <?php selected( $s['lightbox_desc'], 'collapsed' ); ?>><?php esc_html_e( 'Four lines, with Show more / Show less', 'xroad-videos' ); ?></option>
-							<option value="full"      <?php selected( $s['lightbox_desc'], 'full' ); ?>><?php esc_html_e( 'The whole description', 'xroad-videos' ); ?></option>
+							<option value="collapsed" <?php selected( $s['lightbox_desc'], 'collapsed' ); ?>><?php esc_html_e( 'Four lines, with Show more / Show less', 'xrv-video-gallery' ); ?></option>
+							<option value="full"      <?php selected( $s['lightbox_desc'], 'full' ); ?>><?php esc_html_e( 'The whole description', 'xrv-video-gallery' ); ?></option>
 						</select>
-						<p style="margin:10px 0 0"><input type="hidden" name="xrv_settings[lightbox_page_link]" value="0"><label><input type="checkbox" name="xrv_settings[lightbox_page_link]" value="1" <?php checked( ! empty( $s['lightbox_page_link'] ) ); ?>> <?php esc_html_e( 'Add an "Open video page" link to the lightbox caption', 'xroad-videos' ); ?></label></p>
-						<p class="description" style="max-width:760px"><?php esc_html_e( 'The link goes where the card title goes: the video\'s watch page, or its dedicated URL. Videos with neither show no link.', 'xroad-videos' ); ?></p>
+						<p style="margin:10px 0 0"><input type="hidden" name="xrv_settings[lightbox_page_link]" value="0"><label><input type="checkbox" name="xrv_settings[lightbox_page_link]" value="1" <?php checked( ! empty( $s['lightbox_page_link'] ) ); ?>> <?php esc_html_e( 'Add an "Open video page" link to the lightbox caption', 'xrv-video-gallery' ); ?></label></p>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'The link goes where the card title goes: the video\'s watch page, or its dedicated URL. Videos with neither show no link.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-orderby"><?php esc_html_e( 'Default order', 'xroad-videos' ); ?></label></th>
+					<th scope="row"><label for="xrv-orderby"><?php esc_html_e( 'Default order', 'xrv-video-gallery' ); ?></label></th>
 					<td>
 						<select id="xrv-orderby" name="xrv_settings[orderby]">
-							<option value="curated" <?php selected( $s['orderby'], 'curated' ); ?>><?php esc_html_e( 'Curated (each video\'s Order number, or the collection\'s order)', 'xroad-videos' ); ?></option>
-							<option value="newest"  <?php selected( $s['orderby'], 'newest' ); ?>><?php esc_html_e( 'Newest first', 'xroad-videos' ); ?></option>
-							<option value="oldest"  <?php selected( $s['orderby'], 'oldest' ); ?>><?php esc_html_e( 'Oldest first', 'xroad-videos' ); ?></option>
-							<option value="title"   <?php selected( $s['orderby'], 'title' ); ?>><?php esc_html_e( 'Title (A to Z)', 'xroad-videos' ); ?></option>
+							<option value="curated" <?php selected( $s['orderby'], 'curated' ); ?>><?php esc_html_e( 'Curated (each video\'s Order number, or the collection\'s order)', 'xrv-video-gallery' ); ?></option>
+							<option value="newest"  <?php selected( $s['orderby'], 'newest' ); ?>><?php esc_html_e( 'Newest first', 'xrv-video-gallery' ); ?></option>
+							<option value="oldest"  <?php selected( $s['orderby'], 'oldest' ); ?>><?php esc_html_e( 'Oldest first', 'xrv-video-gallery' ); ?></option>
+							<option value="title"   <?php selected( $s['orderby'], 'title' ); ?>><?php esc_html_e( 'Title (A to Z)', 'xrv-video-gallery' ); ?></option>
 						</select>
-						<p class="description" style="max-width:760px"><?php esc_html_e( 'The order a gallery is printed in, before a visitor touches the Sort menu. Newest and oldest use each video\'s upload date (or its post date when none is set), then its exact publish time. The Sort menu starts on this choice and Reset returns to it. Override per gallery with orderby="newest" or a collection\'s own order.', 'xroad-videos' ); ?></p>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'The order a gallery is printed in, before a visitor touches the Sort menu. Newest and oldest use each video\'s upload date (or its post date when none is set), then its exact publish time. The Sort menu starts on this choice and Reset returns to it. Override per gallery with orderby="newest" or a collection\'s own order.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-thumblink"><?php esc_html_e( 'Poster click', 'xroad-videos' ); ?></label></th>
+					<th scope="row"><label for="xrv-thumblink"><?php esc_html_e( 'Poster click', 'xrv-video-gallery' ); ?></label></th>
 					<td>
 						<select id="xrv-thumblink" name="xrv_settings[thumb_link]">
-							<option value="none"  <?php selected( $s['thumb_link'], 'none' ); ?>><?php esc_html_e( 'Plays the video', 'xroad-videos' ); ?></option>
-							<option value="watch" <?php selected( $s['thumb_link'], 'watch' ); ?>><?php esc_html_e( 'Plays the video, and is also a link to the video\'s page', 'xroad-videos' ); ?></option>
+							<option value="none"  <?php selected( $s['thumb_link'], 'none' ); ?>><?php esc_html_e( 'Plays the video', 'xrv-video-gallery' ); ?></option>
+							<option value="watch" <?php selected( $s['thumb_link'], 'watch' ); ?>><?php esc_html_e( 'Plays the video, and is also a link to the video\'s page', 'xrv-video-gallery' ); ?></option>
 						</select>
-						<p class="description" style="max-width:760px"><?php esc_html_e( 'With the link option the poster points to the same page as the title. A plain click still plays the video; Ctrl / Cmd-click, a middle click, or "Open in new tab" opens the page. Videos with no page to link to keep a plain play button.', 'xroad-videos' ); ?></p>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'With the link option the poster points to the same page as the title. A plain click still plays the video; Ctrl / Cmd-click, a middle click, or "Open in new tab" opens the page. Videos with no page to link to keep a plain play button.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
@@ -5649,23 +5651,23 @@ function xrv_render_settings_page() {
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><?php esc_html_e( 'Card extras', 'xroad-videos' ); ?></th>
+					<th scope="row"><?php esc_html_e( 'Card extras', 'xrv-video-gallery' ); ?></th>
 					<td>
 						<input type="hidden" name="xrv_settings[card_date]" value="0">
-						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[card_date]" value="1" <?php checked( ! empty( $s['card_date'] ) ); ?>> <?php esc_html_e( 'Show the upload date under each title', 'xroad-videos' ); ?></label>
+						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[card_date]" value="1" <?php checked( ! empty( $s['card_date'] ) ); ?>> <?php esc_html_e( 'Show the upload date under each title', 'xrv-video-gallery' ); ?></label>
 						<input type="hidden" name="xrv_settings[title_play]" value="0">
-						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[title_play]" value="1" <?php checked( ! empty( $s['title_play'] ) ); ?>> <?php esc_html_e( 'Show a play button beside each title (the title stays a link to the video page)', 'xroad-videos' ); ?></label>
+						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[title_play]" value="1" <?php checked( ! empty( $s['title_play'] ) ); ?>> <?php esc_html_e( 'Show a play button beside each title (the title stays a link to the video page)', 'xrv-video-gallery' ); ?></label>
 						<input type="hidden" name="xrv_settings[watch_button]" value="0">
-						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[watch_button]" value="1" <?php checked( ! empty( $s['watch_button'] ) ); ?>> <?php esc_html_e( 'Show a full-width "Watch video" button at the bottom of each card (replaces the button beside the title)', 'xroad-videos' ); ?></label>
+						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[watch_button]" value="1" <?php checked( ! empty( $s['watch_button'] ) ); ?>> <?php esc_html_e( 'Show a full-width "Watch video" button at the bottom of each card (replaces the button beside the title)', 'xrv-video-gallery' ); ?></label>
 						<input type="hidden" name="xrv_settings[show_duration]" value="0">
-						<label style="display:block"><input type="checkbox" name="xrv_settings[show_duration]" value="1" <?php checked( ! empty( $s['show_duration'] ) ); ?>> <?php esc_html_e( 'Show the running time on each poster', 'xroad-videos' ); ?></label>
-						<p class="description" style="max-width:760px"><?php esc_html_e( 'The date uses the video\'s upload date, or its post date when none is set, and shows with any Card text choice. Hiding the running time keeps the Shortest / Longest sort working.', 'xroad-videos' ); ?></p>
+						<label style="display:block"><input type="checkbox" name="xrv_settings[show_duration]" value="1" <?php checked( ! empty( $s['show_duration'] ) ); ?>> <?php esc_html_e( 'Show the running time on each poster', 'xrv-video-gallery' ); ?></label>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'The date uses the video\'s upload date, or its post date when none is set, and shows with any Card text choice. Hiding the running time keeps the Shortest / Longest sort working.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-descchars"><?php esc_html_e( 'Trim card descriptions', 'xroad-videos' ); ?></label></th>
-					<td><input type="number" min="0" max="2000" id="xrv-descchars" name="xrv_settings[desc_chars]" value="<?php echo (int) $s['desc_chars']; ?>" class="small-text"> <?php esc_html_e( 'characters (0 = no trim)', 'xroad-videos' ); ?>
-					<p class="description" style="max-width:760px"><?php esc_html_e( 'Cuts the description shown on each card at a word boundary and adds "…". The lightbox and the watch page still show the full text. Screen-reader users also hear only the trimmed text on the card, so keep it generous, or leave it at 0 if the description carries something visitors need.', 'xroad-videos' ); ?></p></td>
+					<th scope="row"><label for="xrv-descchars"><?php esc_html_e( 'Trim card descriptions', 'xrv-video-gallery' ); ?></label></th>
+					<td><input type="number" min="0" max="2000" id="xrv-descchars" name="xrv_settings[desc_chars]" value="<?php echo (int) $s['desc_chars']; ?>" class="small-text"> <?php esc_html_e( 'characters (0 = no trim)', 'xrv-video-gallery' ); ?>
+					<p class="description" style="max-width:760px"><?php esc_html_e( 'Cuts the description shown on each card at a word boundary and adds "…". The lightbox and the watch page still show the full text. Screen-reader users also hear only the trimmed text on the card, so keep it generous, or leave it at 0 if the description carries something visitors need.', 'xrv-video-gallery' ); ?></p></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-pp">Show before “Load more”</label></th>
@@ -5687,7 +5689,7 @@ function xrv_render_settings_page() {
 			</table>
 
 			</div>
-				<div class="xrv-card"><h2 class="title" id="xrv-sec-api"><span class="xrv-ico"><?php echo xrv_admin_icon( 'key' ); ?></span>YouTube Data API key <span style="font-weight:500;color:#787c82;letter-spacing:0">(optional)</span></h2>
+				<div class="xrv-card"><h2 class="title" id="xrv-sec-api"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'key' ), xrv_admin_tags() ); ?></span>YouTube Data API key <span style="font-weight:500;color:#787c82;letter-spacing:0">(optional)</span></h2>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row"><label for="xrv-key">API key</label></th>
@@ -5697,7 +5699,7 @@ function xrv_render_settings_page() {
 			</table>
 
 			</div>
-				<div class="xrv-card"><h2 class="title" id="xrv-sec-appearance"><span class="xrv-ico"><?php echo xrv_admin_icon( 'image' ); ?></span>Appearance</h2>
+				<div class="xrv-card"><h2 class="title" id="xrv-sec-appearance"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'image' ), xrv_admin_tags() ); ?></span>Appearance</h2>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row">Default poster</th>
@@ -5727,37 +5729,37 @@ function xrv_render_settings_page() {
 						<label style="display:block;margin-bottom:10px"><input type="checkbox" name="xrv_settings[icon_override]" value="1" <?php checked( $icon_on ); ?>> Override the play-button color</label>
 						<label style="display:inline-flex;align-items:center;gap:8px;margin-right:24px">Idle <input type="color" name="xrv_settings[icon_color]" value="<?php echo esc_attr( $ic ); ?>"></label>
 						<label style="display:inline-flex;align-items:center;gap:8px">Hover <input type="color" name="xrv_settings[icon_hover]" value="<?php echo esc_attr( $ih ); ?>"></label>
-						<p class="description"><?php echo wp_kses_post( __( 'Colors the click-to-load play button (the YouTube icon) for its idle and hover states. Leave the box unticked to inherit your theme\'s brand colors (defaults: navy <code>#013C60</code> / green <code>#007A53</code>). The white play triangle is unchanged. Applies to every gallery and single embed on the site. The hover color is used by the <strong>Zoom</strong> hover effect only; <strong>Dim</strong> and <strong>None</strong> keep the idle color.', 'xroad-videos' ) ); ?></p>
+						<p class="description"><?php echo wp_kses_post( __( 'Colors the click-to-load play button (the YouTube icon) for its idle and hover states. Leave the box unticked to inherit your theme\'s brand colors (defaults: navy <code>#013C60</code> / green <code>#007A53</code>). The white play triangle is unchanged. Applies to every gallery and single embed on the site. The hover color is used by the <strong>Zoom</strong> hover effect only; <strong>Dim</strong> and <strong>None</strong> keep the idle color.', 'xrv-video-gallery' ) ); ?></p>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-hover"><?php esc_html_e( 'Hover effect', 'xroad-videos' ); ?></label></th>
+					<th scope="row"><label for="xrv-hover"><?php esc_html_e( 'Hover effect', 'xrv-video-gallery' ); ?></label></th>
 					<td>
 						<select id="xrv-hover" name="xrv_settings[hover_style]">
-							<option value="zoom" <?php selected( $s['hover_style'], 'zoom' ); ?>><?php esc_html_e( 'Zoom the poster and the play button', 'xroad-videos' ); ?></option>
-							<option value="dim"  <?php selected( $s['hover_style'], 'dim' ); ?>><?php esc_html_e( 'Dim the poster', 'xroad-videos' ); ?></option>
-							<option value="none" <?php selected( $s['hover_style'], 'none' ); ?>><?php esc_html_e( 'None', 'xroad-videos' ); ?></option>
+							<option value="zoom" <?php selected( $s['hover_style'], 'zoom' ); ?>><?php esc_html_e( 'Zoom the poster and the play button', 'xrv-video-gallery' ); ?></option>
+							<option value="dim"  <?php selected( $s['hover_style'], 'dim' ); ?>><?php esc_html_e( 'Dim the poster', 'xrv-video-gallery' ); ?></option>
+							<option value="none" <?php selected( $s['hover_style'], 'none' ); ?>><?php esc_html_e( 'None', 'xrv-video-gallery' ); ?></option>
 						</select>
-						<p class="description" style="max-width:760px"><?php esc_html_e( 'Used on mouse hover and on keyboard focus. Visitors whose system asks for reduced motion get no zoom and no fade.', 'xroad-videos' ); ?></p>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'Used on mouse hover and on keyboard focus. Visitors whose system asks for reduced motion get no zoom and no fade.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-align"><?php esc_html_e( 'Card text alignment', 'xroad-videos' ); ?></label></th>
+					<th scope="row"><label for="xrv-align"><?php esc_html_e( 'Card text alignment', 'xrv-video-gallery' ); ?></label></th>
 					<td>
 						<select id="xrv-align" name="xrv_settings[card_align]">
-							<option value="auto"   <?php selected( $s['card_align'], 'auto' ); ?>><?php esc_html_e( 'Automatic: left in grids, centred in carousels', 'xroad-videos' ); ?></option>
-							<option value="left"   <?php selected( $s['card_align'], 'left' ); ?>><?php esc_html_e( 'Left everywhere', 'xroad-videos' ); ?></option>
-							<option value="center" <?php selected( $s['card_align'], 'center' ); ?>><?php esc_html_e( 'Centred everywhere', 'xroad-videos' ); ?></option>
+							<option value="auto"   <?php selected( $s['card_align'], 'auto' ); ?>><?php esc_html_e( 'Automatic: left in grids, centred in carousels', 'xrv-video-gallery' ); ?></option>
+							<option value="left"   <?php selected( $s['card_align'], 'left' ); ?>><?php esc_html_e( 'Left everywhere', 'xrv-video-gallery' ); ?></option>
+							<option value="center" <?php selected( $s['card_align'], 'center' ); ?>><?php esc_html_e( 'Centred everywhere', 'xrv-video-gallery' ); ?></option>
 						</select>
-						<p class="description" style="max-width:760px"><?php esc_html_e( 'Aligns the title, date, description and tags under each poster.', 'xroad-videos' ); ?></p>
+						<p class="description" style="max-width:760px"><?php esc_html_e( 'Aligns the title, date, description and tags under each poster.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-subicon"><?php esc_html_e( 'Subscribe button icon', 'xroad-videos' ); ?></label></th>
+					<th scope="row"><label for="xrv-subicon"><?php esc_html_e( 'Subscribe button icon', 'xrv-video-gallery' ); ?></label></th>
 					<td>
 						<select id="xrv-subicon" name="xrv_settings[subscribe_icon]">
-							<option value="brand" <?php selected( $s['subscribe_icon'], 'brand' ); ?>><?php esc_html_e( 'YouTube red', 'xroad-videos' ); ?></option>
-							<option value="mono"  <?php selected( $s['subscribe_icon'], 'mono' ); ?>><?php esc_html_e( 'Match the button text color (play triangle cut out)', 'xroad-videos' ); ?></option>
+							<option value="brand" <?php selected( $s['subscribe_icon'], 'brand' ); ?>><?php esc_html_e( 'YouTube red', 'xrv-video-gallery' ); ?></option>
+							<option value="mono"  <?php selected( $s['subscribe_icon'], 'mono' ); ?>><?php esc_html_e( 'Match the button text color (play triangle cut out)', 'xrv-video-gallery' ); ?></option>
 						</select>
 					</td>
 				</tr>
@@ -5774,84 +5776,84 @@ function xrv_render_settings_page() {
 						</tr>
 					</table>
 				</div>
-				<div class="xrv-card"><?php echo xrv_card_head( 'xrv-sec-watchdisplay', 'play', __( 'Watch page display', 'xroad-videos' ), esc_html__( 'How each video\'s own page looks, and how a video with a dedicated URL redirects. Galleries use the Browse defaults above.', 'xroad-videos' ) ); ?>
+				<div class="xrv-card"><?php echo wp_kses( xrv_card_head( 'xrv-sec-watchdisplay', 'play', __( 'Watch page display', 'xrv-video-gallery' ), esc_html__( 'How each video\'s own page looks, and how a video with a dedicated URL redirects. Galleries use the Browse defaults above.', 'xrv-video-gallery' ) ), xrv_admin_tags() ); ?>
 				<table class="form-table" role="presentation">
 					<tr>
-						<th scope="row"><label for="xrv-watchmeta"><?php esc_html_e( 'Text under the player', 'xroad-videos' ); ?></label></th>
+						<th scope="row"><label for="xrv-watchmeta"><?php esc_html_e( 'Text under the player', 'xrv-video-gallery' ); ?></label></th>
 						<td>
 							<select id="xrv-watchmeta" name="xrv_settings[watch_meta]">
-								<option value="full"    <?php selected( $s['watch_meta'], 'full' ); ?>><?php esc_html_e( 'Full: title, description and tags', 'xroad-videos' ); ?></option>
-								<option value="compact" <?php selected( $s['watch_meta'], 'compact' ); ?>><?php esc_html_e( 'Compact: title and description', 'xroad-videos' ); ?></option>
-								<option value="title"   <?php selected( $s['watch_meta'], 'title' ); ?>><?php esc_html_e( 'Title only', 'xroad-videos' ); ?></option>
+								<option value="full"    <?php selected( $s['watch_meta'], 'full' ); ?>><?php esc_html_e( 'Full: title, description and tags', 'xrv-video-gallery' ); ?></option>
+								<option value="compact" <?php selected( $s['watch_meta'], 'compact' ); ?>><?php esc_html_e( 'Compact: title and description', 'xrv-video-gallery' ); ?></option>
+								<option value="title"   <?php selected( $s['watch_meta'], 'title' ); ?>><?php esc_html_e( 'Title only', 'xrv-video-gallery' ); ?></option>
 							</select>
 						</td>
 					</tr>
 					<tr>
-						<th scope="row"><label for="xrv-watchdesc"><?php esc_html_e( 'Description', 'xroad-videos' ); ?></label></th>
+						<th scope="row"><label for="xrv-watchdesc"><?php esc_html_e( 'Description', 'xrv-video-gallery' ); ?></label></th>
 						<td>
 							<select id="xrv-watchdesc" name="xrv_settings[watch_desc]">
-								<option value="plain" <?php selected( $s['watch_desc'], 'plain' ); ?>><?php esc_html_e( 'Plain text', 'xroad-videos' ); ?></option>
-								<option value="rich"  <?php selected( $s['watch_desc'], 'rich' ); ?>><?php esc_html_e( 'Rich: keep line breaks and make web addresses clickable', 'xroad-videos' ); ?></option>
+								<option value="plain" <?php selected( $s['watch_desc'], 'plain' ); ?>><?php esc_html_e( 'Plain text', 'xrv-video-gallery' ); ?></option>
+								<option value="rich"  <?php selected( $s['watch_desc'], 'rich' ); ?>><?php esc_html_e( 'Rich: keep line breaks and make web addresses clickable', 'xrv-video-gallery' ); ?></option>
 							</select>
-							<p class="description" style="max-width:760px"><?php esc_html_e( 'Rich links to other sites get rel="nofollow noopener". Shortcodes typed into a description never run, in either mode.', 'xroad-videos' ); ?></p>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'Rich links to other sites get rel="nofollow noopener". Shortcodes typed into a description never run, in either mode.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 					<tr>
-						<th scope="row"><?php esc_html_e( 'Chapters', 'xroad-videos' ); ?></th>
+						<th scope="row"><?php esc_html_e( 'Chapters', 'xrv-video-gallery' ); ?></th>
 						<td>
 							<input type="hidden" name="xrv_settings[chapters_auto]" value="0">
-							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[chapters_auto]" value="1" <?php checked( ! empty( $s['chapters_auto'] ) ); ?>> <?php esc_html_e( 'Read chapters from the description when a video has none typed in', 'xroad-videos' ); ?></label>
+							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[chapters_auto]" value="1" <?php checked( ! empty( $s['chapters_auto'] ) ); ?>> <?php esc_html_e( 'Read chapters from the description when a video has none typed in', 'xrv-video-gallery' ); ?></label>
 							<input type="hidden" name="xrv_settings[watch_chapters]" value="0">
-							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[watch_chapters]" value="1" <?php checked( ! empty( $s['watch_chapters'] ) ); ?>> <?php esc_html_e( 'Show a clickable chapter list under the player', 'xroad-videos' ); ?></label>
-							<p class="description" style="max-width:760px"><?php esc_html_e( 'A description counts when it follows YouTube\'s own rule: at least three lines that start with a time, in order, the first at 0:00. Both options also feed the key-moments markup for Google.', 'xroad-videos' ); ?></p>
+							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[watch_chapters]" value="1" <?php checked( ! empty( $s['watch_chapters'] ) ); ?>> <?php esc_html_e( 'Show a clickable chapter list under the player', 'xrv-video-gallery' ); ?></label>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'A description counts when it follows YouTube\'s own rule: at least three lines that start with a time, in order, the first at 0:00. Both options also feed the key-moments markup for Google.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 					<tr>
-						<th scope="row"><label for="xrv-ctawhen"><?php esc_html_e( 'Call to action', 'xroad-videos' ); ?></label></th>
+						<th scope="row"><label for="xrv-ctawhen"><?php esc_html_e( 'Call to action', 'xrv-video-gallery' ); ?></label></th>
 						<td>
 							<select id="xrv-ctawhen" name="xrv_settings[cta_when]">
-								<option value="off"   <?php selected( $s['cta_when'], 'off' ); ?>><?php esc_html_e( 'Off', 'xroad-videos' ); ?></option>
-								<option value="below" <?php selected( $s['cta_when'], 'below' ); ?>><?php esc_html_e( 'Under the player on the video\'s own page', 'xroad-videos' ); ?></option>
-								<option value="end"   <?php selected( $s['cta_when'], 'end' ); ?>><?php esc_html_e( 'Over the player when a video ends, everywhere', 'xroad-videos' ); ?></option>
-								<option value="both"  <?php selected( $s['cta_when'], 'both' ); ?>><?php esc_html_e( 'Both', 'xroad-videos' ); ?></option>
+								<option value="off"   <?php selected( $s['cta_when'], 'off' ); ?>><?php esc_html_e( 'Off', 'xrv-video-gallery' ); ?></option>
+								<option value="below" <?php selected( $s['cta_when'], 'below' ); ?>><?php esc_html_e( 'Under the player on the video\'s own page', 'xrv-video-gallery' ); ?></option>
+								<option value="end"   <?php selected( $s['cta_when'], 'end' ); ?>><?php esc_html_e( 'Over the player when a video ends, everywhere', 'xrv-video-gallery' ); ?></option>
+								<option value="both"  <?php selected( $s['cta_when'], 'both' ); ?>><?php esc_html_e( 'Both', 'xrv-video-gallery' ); ?></option>
 							</select>
-							<p><label for="xrv-ctalabel"><?php esc_html_e( 'Button text', 'xroad-videos' ); ?></label><br><input type="text" id="xrv-ctalabel" name="xrv_settings[cta_label]" value="<?php echo esc_attr( $s['cta_label'] ); ?>" class="regular-text"></p>
-							<p><label for="xrv-ctaurl"><?php esc_html_e( 'Button link', 'xroad-videos' ); ?></label><br><input type="url" id="xrv-ctaurl" name="xrv_settings[cta_url]" value="<?php echo esc_attr( $s['cta_url'] ); ?>" class="regular-text" placeholder="https://"></p>
-							<p class="description" style="max-width:760px"><?php esc_html_e( 'Needs both the text and the link. The end-of-video button works for YouTube, Vimeo and self-hosted files. For a YouTube subscribe button, link to your channel address with ?sub_confirmation=1 at the end.', 'xroad-videos' ); ?></p>
+							<p><label for="xrv-ctalabel"><?php esc_html_e( 'Button text', 'xrv-video-gallery' ); ?></label><br><input type="text" id="xrv-ctalabel" name="xrv_settings[cta_label]" value="<?php echo esc_attr( $s['cta_label'] ); ?>" class="regular-text"></p>
+							<p><label for="xrv-ctaurl"><?php esc_html_e( 'Button link', 'xrv-video-gallery' ); ?></label><br><input type="url" id="xrv-ctaurl" name="xrv_settings[cta_url]" value="<?php echo esc_attr( $s['cta_url'] ); ?>" class="regular-text" placeholder="https://"></p>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'Needs both the text and the link. The end-of-video button works for YouTube, Vimeo and self-hosted files. For a YouTube subscribe button, link to your channel address with ?sub_confirmation=1 at the end.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 					<tr>
-						<th scope="row"><?php esc_html_e( 'Watch tracking', 'xroad-videos' ); ?></th>
+						<th scope="row"><?php esc_html_e( 'Watch tracking', 'xrv-video-gallery' ); ?></th>
 						<td>
 							<input type="hidden" name="xrv_settings[track_progress]" value="0">
-							<label><input type="checkbox" name="xrv_settings[track_progress]" value="1" <?php checked( ! empty( $s['track_progress'] ) ); ?>> <?php esc_html_e( 'Send video_progress (25, 50 and 75 percent) and video_complete to the dataLayer', 'xroad-videos' ); ?></label>
-							<p class="description" style="max-width:760px"><?php esc_html_e( 'For YouTube, Vimeo and self-hosted files, in galleries and on video pages. Percentages count seconds actually played, so skipping ahead does not count as watching. No extra script is loaded.', 'xroad-videos' ); ?></p>
+							<label><input type="checkbox" name="xrv_settings[track_progress]" value="1" <?php checked( ! empty( $s['track_progress'] ) ); ?>> <?php esc_html_e( 'Send video_progress (25, 50 and 75 percent) and video_complete to the dataLayer', 'xrv-video-gallery' ); ?></label>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'For YouTube, Vimeo and self-hosted files, in galleries and on video pages. Percentages count seconds actually played, so skipping ahead does not count as watching. No extra script is loaded.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 					<tr>
-						<th scope="row"><?php esc_html_e( 'Video sitemap', 'xroad-videos' ); ?></th>
+						<th scope="row"><?php esc_html_e( 'Video sitemap', 'xrv-video-gallery' ); ?></th>
 						<td>
 							<input type="hidden" name="xrv_settings[video_sitemap]" value="0">
-							<label><input type="checkbox" name="xrv_settings[video_sitemap]" value="1" <?php checked( ! empty( $s['video_sitemap'] ) ); ?>> <?php esc_html_e( 'Publish a video sitemap and list it in robots.txt', 'xroad-videos' ); ?></label>
+							<label><input type="checkbox" name="xrv_settings[video_sitemap]" value="1" <?php checked( ! empty( $s['video_sitemap'] ) ); ?>> <?php esc_html_e( 'Publish a video sitemap and list it in robots.txt', 'xrv-video-gallery' ); ?></label>
 							<p class="description" style="max-width:760px"><?php
 								/* translators: %s: the sitemap address. */
-								echo wp_kses( sprintf( __( 'Address: %s. Lists every published video that has its own page. Leave it off if your SEO plugin already makes a video sitemap.', 'xroad-videos' ), '<code>' . esc_html( xrv_video_sitemap_url() ) . '</code>' ), array( 'code' => array() ) );
+								echo wp_kses( sprintf( __( 'Address: %s. Lists every published video that has its own page. Leave it off if your SEO plugin already makes a video sitemap.', 'xrv-video-gallery' ), '<code>' . esc_html( xrv_video_sitemap_url() ) . '</code>' ), array( 'code' => array() ) );
 							?></p>
 						</td>
 					</tr>
 					<tr>
-						<th scope="row"><label for="xrv-dedstatus"><?php esc_html_e( 'Dedicated URL redirect', 'xroad-videos' ); ?></label></th>
+						<th scope="row"><label for="xrv-dedstatus"><?php esc_html_e( 'Dedicated URL redirect', 'xrv-video-gallery' ); ?></label></th>
 						<td>
 							<select id="xrv-dedstatus" name="xrv_settings[dedicated_status]">
-								<option value="301" <?php selected( (int) $s['dedicated_status'], 301 ); ?>><?php esc_html_e( '301 Permanent', 'xroad-videos' ); ?></option>
-								<option value="302" <?php selected( (int) $s['dedicated_status'], 302 ); ?>><?php esc_html_e( '302 Temporary', 'xroad-videos' ); ?></option>
+								<option value="301" <?php selected( (int) $s['dedicated_status'], 301 ); ?>><?php esc_html_e( '301 Permanent', 'xrv-video-gallery' ); ?></option>
+								<option value="302" <?php selected( (int) $s['dedicated_status'], 302 ); ?>><?php esc_html_e( '302 Temporary', 'xrv-video-gallery' ); ?></option>
 							</select>
-							<p class="description" style="max-width:760px"><?php esc_html_e( 'When a video has a dedicated URL, the video\'s own address redirects there. Use 302 while a migration is in progress (browsers and search engines do not cache it), and 301 once the URLs are final. The xrv_dedicated_redirect_status filter can still override it per video.', 'xroad-videos' ); ?></p>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'When a video has a dedicated URL, the video\'s own address redirects there. Use 302 while a migration is in progress (browsers and search engines do not cache it), and 301 once the URLs are final. The xrv_dedicated_redirect_status filter can still override it per video.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 				</table>
 				</div>
-				<div class="xrv-card"><h2 class="title" id="xrv-sec-sync"><span class="xrv-ico"><?php echo xrv_admin_icon( 'sync' ); ?></span>Automatic channel sync</h2>
+				<div class="xrv-card"><h2 class="title" id="xrv-sec-sync"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'sync' ), xrv_admin_tags() ); ?></span>Automatic channel sync</h2>
 			<p class="description" style="max-width:780px">Poll a YouTube channel or playlist and add any <strong>new</strong> uploads to the library automatically. Videos already in the library (matched by video ID) are skipped, so it is always safe to run. <?php echo '' === $key ? 'With no API key it reads YouTube\'s public feed: the latest 15 videos, no durations, and the address must be a <code>/channel/UC…</code> or playlist one. A free key above lifts all three limits.' : 'It uses the YouTube Data API key above.'; ?></p>
 			<table class="form-table" role="presentation">
 				<tr>
@@ -5889,9 +5891,9 @@ function xrv_render_settings_page() {
 					<p class="description">How many of the channel's most recent uploads to scan each run (1&ndash;50).</p></td>
 				</tr>
 				<tr>
-					<th scope="row"><label for="xrv-sync-since"><?php esc_html_e( 'Only videos published since', 'xroad-videos' ); ?></label></th>
+					<th scope="row"><label for="xrv-sync-since"><?php esc_html_e( 'Only videos published since', 'xrv-video-gallery' ); ?></label></th>
 					<td><input type="date" id="xrv-sync-since" name="xrv_settings[sync_since]" value="<?php echo esc_attr( $s['sync_since'] ); ?>">
-					<p class="description"><?php esc_html_e( 'Optional. Sync skips any video YouTube says was published before this day (site time). Leave blank to consider every upload the scan finds.', 'xroad-videos' ); ?></p></td>
+					<p class="description"><?php esc_html_e( 'Optional. Sync skips any video YouTube says was published before this day (site time). Leave blank to consider every upload the scan finds.', 'xrv-video-gallery' ); ?></p></td>
 				</tr>
 			</table>
 			</div>
@@ -5912,32 +5914,32 @@ function xrv_render_settings_page() {
 		$urls_code  = isset( $_GET['xrv_code'] ) ? sanitize_key( wp_unslash( $_GET['xrv_code'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only
 		$urls_errors = array(
 			/* translators: 1: the permalink front, e.g. "blog". 2: an example full video URL. */
-			'base_has_front' => sprintf( __( 'Not saved. Enter the base without the permalink front "%1$s", which has its own setting below. With the current setting, "videos" gives %2$s', 'xroad-videos' ), $urls_front, xrv_video_base_url( 'videos', 'example-video' ) ),
-			'invalid'        => __( 'Not saved. That URL base could not be used, so nothing was changed.', 'xroad-videos' ),
+			'base_has_front' => sprintf( __( 'Not saved. Enter the base without the permalink front "%1$s", which has its own setting below. With the current setting, "videos" gives %2$s', 'xrv-video-gallery' ), $urls_front, xrv_video_base_url( 'videos', 'example-video' ) ),
+			'invalid'        => __( 'Not saved. That URL base could not be used, so nothing was changed.', 'xrv-video-gallery' ),
 		);
 		$urls_notice = '';
 		if ( '1' === $urls_state ) {
-			$urls_notice = '<div class="notice notice-success inline" style="margin:0"><p>' . esc_html__( 'Video URLs saved. Rewrite rules flushed.', 'xroad-videos' ) . '</p></div>';
+			$urls_notice = '<div class="notice notice-success inline" style="margin:0"><p>' . esc_html__( 'Video URLs saved. Rewrite rules flushed.', 'xrv-video-gallery' ) . '</p></div>';
 		} elseif ( 'err' === $urls_state ) {
 			$urls_notice = '<div class="notice notice-error inline" style="margin:0"><p>' . esc_html( isset( $urls_errors[ $urls_code ] ) ? $urls_errors[ $urls_code ] : $urls_errors['invalid'] ) . '</p></div>';
 		} elseif ( '' !== $urls_state ) {
-			$urls_notice = '<div class="notice notice-warning inline" style="margin:0"><p>' . esc_html__( 'Nothing changed. Tick the confirmation box to apply a new URL structure.', 'xroad-videos' ) . '</p></div>';
+			$urls_notice = '<div class="notice notice-warning inline" style="margin:0"><p>' . esc_html__( 'Nothing changed. Tick the confirmation box to apply a new URL structure.', 'xrv-video-gallery' ) . '</p></div>';
 		}
 		?>
 		<div class="xrv-card">
-			<h2 class="title" id="xrv-sec-urls"><span class="xrv-ico"><?php echo xrv_admin_icon( 'link' ); ?></span>Video URLs</h2>
+			<h2 class="title" id="xrv-sec-urls"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'link' ), xrv_admin_tags() ); ?></span>Video URLs</h2>
 			<?php if ( '' !== $urls_notice ) { echo '<div style="padding-top:14px">' . $urls_notice . '</div>'; } // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped fixed text above ?>
 			<?php $pub_count = (int) wp_count_posts( 'xroad_video' )->publish; ?>
-			<p style="margin:.2em 0 0"><?php esc_html_e( 'Active now:', 'xroad-videos' ); ?> <code><?php echo esc_html( xrv_video_base_url( $pl['single'], '{slug}' ) ); ?></code><?php if ( '' !== $pl['archive'] ) { echo ' &nbsp;&middot;&nbsp; ' . esc_html__( 'Collection', 'xroad-videos' ) . ' <code>' . esc_html( xrv_video_base_url( $pl['archive'] ) ) . '</code>'; } ?> &nbsp;&middot;&nbsp; <strong><?php echo (int) $pub_count; ?></strong> published video<?php echo 1 === $pub_count ? '' : 's'; ?> using it.</p>
+			<p style="margin:.2em 0 0"><?php esc_html_e( 'Active now:', 'xrv-video-gallery' ); ?> <code><?php echo esc_html( xrv_video_base_url( $pl['single'], '{slug}' ) ); ?></code><?php if ( '' !== $pl['archive'] ) { echo ' &nbsp;&middot;&nbsp; ' . esc_html__( 'Collection', 'xrv-video-gallery' ) . ' <code>' . esc_html( xrv_video_base_url( $pl['archive'] ) ) . '</code>'; } ?> &nbsp;&middot;&nbsp; <strong><?php echo (int) $pub_count; ?></strong> published video<?php echo 1 === $pub_count ? '' : 's'; ?> using it.</p>
 			<?php if ( '' !== $urls_front ) : ?>
 			<p class="description" style="margin:0;padding-bottom:4px"><?php
 				printf(
 					/* translators: 1: the permalink front, e.g. "blog". 2: link to Settings > Permalinks. */
 					$pl['front']
-						? esc_html__( 'The /%1$s/ part of every video URL comes from %2$s (your post permalink structure) and is added automatically. Type only the base below, never "%1$s/videos". To drop it from videos only, use the setting below.', 'xroad-videos' )
-						: esc_html__( 'Video URLs leave out the /%1$s/ that %2$s puts in front of your posts. Your posts keep it.', 'xroad-videos' ),
+						? esc_html__( 'The /%1$s/ part of every video URL comes from %2$s (your post permalink structure) and is added automatically. Type only the base below, never "%1$s/videos". To drop it from videos only, use the setting below.', 'xrv-video-gallery' )
+						: esc_html__( 'Video URLs leave out the /%1$s/ that %2$s puts in front of your posts. Your posts keep it.', 'xrv-video-gallery' ),
 					esc_html( $urls_front ),
-					'<a href="' . esc_url( admin_url( 'options-permalink.php' ) ) . '">' . esc_html__( 'Settings > Permalinks', 'xroad-videos' ) . '</a>'
+					'<a href="' . esc_url( admin_url( 'options-permalink.php' ) ) . '">' . esc_html__( 'Settings > Permalinks', 'xrv-video-gallery' ) . '</a>'
 				); // phpcs:ignore WordPress.Security.EscapeOutput -- format and arguments escaped individually
 			?></p>
 			<?php endif; ?>
@@ -5960,23 +5962,23 @@ function xrv_render_settings_page() {
 					<tr>
 						<th scope="row"><label for="xrv-single">Single video base</label></th>
 						<td><code><?php echo esc_html( $urls_root ); ?></code> <input type="text" id="xrv-single" name="xrv_single" value="<?php echo esc_attr( $pl['single'] ); ?>" style="width:200px"> <code><?php echo esc_html( '/{slug}' . $urls_tail ); ?></code>
-						<p class="description"><?php esc_html_e( 'A single video\'s own page, e.g.', 'xroad-videos' ); ?> <code>video</code> &rarr; <code><?php echo esc_html( xrv_video_base_url( 'video', 'my-clip' ) ); ?></code></p></td>
+						<p class="description"><?php esc_html_e( 'A single video\'s own page, e.g.', 'xrv-video-gallery' ); ?> <code>video</code> &rarr; <code><?php echo esc_html( xrv_video_base_url( 'video', 'my-clip' ) ); ?></code></p></td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="xrv-archive">Collection base</label></th>
 						<td><code><?php echo esc_html( $urls_root ); ?></code> <input type="text" id="xrv-archive" name="xrv_archive" value="<?php echo esc_attr( $pl['archive'] ); ?>" style="width:200px" placeholder="(none)"> <code>/</code>
-						<p class="description"><?php esc_html_e( 'Optional archive listing every video, e.g.', 'xroad-videos' ); ?> <code>videos</code> &rarr; <code><?php echo esc_html( xrv_video_base_url( 'videos' ) ); ?></code>. <?php esc_html_e( 'Blank = videos via shortcode/block only.', 'xroad-videos' ); ?></p></td>
+						<p class="description"><?php esc_html_e( 'Optional archive listing every video, e.g.', 'xrv-video-gallery' ); ?> <code>videos</code> &rarr; <code><?php echo esc_html( xrv_video_base_url( 'videos' ) ); ?></code>. <?php esc_html_e( 'Blank = videos via shortcode/block only.', 'xrv-video-gallery' ); ?></p></td>
 					</tr>
 					<?php if ( '' !== $urls_front ) : ?>
 					<tr>
-						<th scope="row"><?php esc_html_e( 'Permalink front', 'xroad-videos' ); ?></th>
+						<th scope="row"><?php esc_html_e( 'Permalink front', 'xrv-video-gallery' ); ?></th>
 						<td><input type="hidden" name="xrv_front_shown" value="1">
 						<label><input type="checkbox" id="xrv-no-front" name="xrv_no_front" value="1"<?php checked( ! $pl['front'] ); ?>> <?php
 							/* translators: %s: the permalink front, e.g. "blog". */
-							echo esc_html( sprintf( __( 'Leave /%s/ out of video URLs', 'xroad-videos' ), $urls_front ) ); ?></label>
+							echo esc_html( sprintf( __( 'Leave /%s/ out of video URLs', 'xrv-video-gallery' ), $urls_front ) ); ?></label>
 						<p class="description"><?php
 							/* translators: 1: a video URL without the front. 2: the same URL with it. */
-							printf( esc_html__( 'Ticked: %1$s. Unticked: %2$s. Videos only: posts and pages keep their addresses. This moves every video URL, so add 301 redirects from the old ones.', 'xroad-videos' ), '<code>' . esc_html( user_trailingslashit( '/' . $pl['single'] . '/my-clip' ) ) . '</code>', '<code>' . esc_html( user_trailingslashit( '/' . $urls_front . '/' . $pl['single'] . '/my-clip' ) ) . '</code>' ); ?></p></td>
+							printf( esc_html__( 'Ticked: %1$s. Unticked: %2$s. Videos only: posts and pages keep their addresses. This moves every video URL, so add 301 redirects from the old ones.', 'xrv-video-gallery' ), '<code>' . esc_html( user_trailingslashit( '/' . $pl['single'] . '/my-clip' ) ) . '</code>', '<code>' . esc_html( user_trailingslashit( '/' . $urls_front . '/' . $pl['single'] . '/my-clip' ) ) . '</code>' ); ?></p></td>
 					</tr>
 					<?php endif; ?>
 					<tr>
@@ -5993,7 +5995,7 @@ function xrv_render_settings_page() {
 			// Watch Page Controls — the standalone-page switch for the whole library, grouped beside Video URLs
 			// (watch pages ARE the per-video URLs). Its OWN form (posts to admin-post.php), a sibling of the
 			// settings form above. Per-video + selective bulk control live in the editor and the All Videos list.
-			echo xrv_card_head( 'xrv-sec-watch', 'play', 'Watch Page Controls', 'Turn the standalone watch page on or off for every video at once. Per-video control is in each video&rsquo;s editor; selective bulk control is on the All Videos list.' );
+			echo wp_kses( xrv_card_head( 'xrv-sec-watch', 'play', 'Watch Page Controls', 'Turn the standalone watch page on or off for every video at once. Per-video control is in each video&rsquo;s editor; selective bulk control is on the All Videos list.' ), xrv_admin_tags() );
 			wp_nonce_field( 'xrv_watch_all' );
 			?>
 			<input type="hidden" name="action" value="xrv_watch_all">
@@ -6007,14 +6009,14 @@ function xrv_render_settings_page() {
 		<?php
 		// On-demand sync (separate form: it performs an action, not a settings save).
 		if ( isset( $_GET['xrv_synced'] ) && 'busy' === sanitize_key( wp_unslash( $_GET['xrv_synced'] ) ) ) {
-			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'Another sync or WP-CLI run is changing the library right now, so nothing was synced. Try again in a few minutes.', 'xroad-videos' ) . '</p></div>';
+			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'Another sync or WP-CLI run is changing the library right now, so nothing was synced. Try again in a few minutes.', 'xrv-video-gallery' ) . '</p></div>';
 		} elseif ( isset( $_GET['xrv_synced'] ) ) {
 			$last = get_option( 'xrv_sync_last', array() );
 			if ( ! empty( $last['ok'] ) ) {
 				$msg = sprintf( 'Sync complete: checked %d, added %d new video%s.', (int) $last['checked'], (int) $last['added'], 1 === (int) $last['added'] ? '' : 's' );
 				if ( ! empty( $last['titles'] ) ) { $msg .= ' (' . esc_html( implode( ', ', array_map( 'sanitize_text_field', $last['titles'] ) ) ) . ')'; }
 				/* translators: 1: videos skipped (private, unlisted, failed uploads, before the since day), 2: videos deferred to the next run. */
-				$msg .= ' ' . esc_html( sprintf( __( 'Skipped %1$d, deferred %2$d.', 'xroad-videos' ), (int) ( $last['skipped'] ?? 0 ), (int) ( $last['deferred'] ?? 0 ) ) );
+				$msg .= ' ' . esc_html( sprintf( __( 'Skipped %1$d, deferred %2$d.', 'xrv-video-gallery' ), (int) ( $last['skipped'] ?? 0 ), (int) ( $last['deferred'] ?? 0 ) ) );
 				foreach ( array( 'msg', 'api_msg' ) as $k ) { if ( ! empty( $last[ $k ] ) ) { $msg .= ' ' . esc_html( $last[ $k ] ); } }
 				echo '<div class="notice notice-success is-dismissible"><p>' . wp_kses_post( $msg ) . '</p></div>';
 			} elseif ( ! empty( $last['msg'] ) ) {
@@ -6023,7 +6025,7 @@ function xrv_render_settings_page() {
 		}
 		?>
 		<div class="xrv-card">
-			<?php echo xrv_card_head( 'xrv-sec-syncnow', 'play', 'Run a one-time sync now', 'A manual, on-demand check of the channel using the settings above &mdash; nothing is scheduled, it runs once. This is the recommended way to use sync. Save your changes first if you just edited them.' ); ?>
+			<?php echo wp_kses( xrv_card_head( 'xrv-sec-syncnow', 'play', 'Run a one-time sync now', 'A manual, on-demand check of the channel using the settings above &mdash; nothing is scheduled, it runs once. This is the recommended way to use sync. Save your changes first if you just edited them.' ), xrv_admin_tags() ); ?>
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
 				<input type="hidden" name="action" value="xrv_sync_now">
 				<?php wp_nonce_field( 'xrv_sync_now' ); ?>
@@ -6033,7 +6035,7 @@ function xrv_render_settings_page() {
 			<?php
 			$last = get_option( 'xrv_sync_last', array() );
 			if ( ! empty( $last['time'] ) ) {
-				echo '<p class="description" style="margin:0;padding-bottom:16px">Last run: <strong>' . esc_html( get_date_from_gmt( get_gmt_from_date( $last['time'] ), 'M j, Y g:i a' ) ) . '</strong> &mdash; ' . ( ! empty( $last['ok'] ) ? esc_html( sprintf( /* translators: 1: videos checked, 2: added, 3: skipped, 4: deferred to the next run. */ __( 'checked %1$d, added %2$d, skipped %3$d, deferred %4$d.', 'xroad-videos' ), (int) $last['checked'], (int) $last['added'], (int) ( $last['skipped'] ?? 0 ), (int) ( $last['deferred'] ?? 0 ) ) ) : esc_html( $last['msg'] ) ) . ( ! empty( $last['api_msg'] ) && ! empty( $last['ok'] ) ? ' ' . esc_html( $last['api_msg'] ) : '' ) . '</p>';
+				echo '<p class="description" style="margin:0;padding-bottom:16px">Last run: <strong>' . esc_html( get_date_from_gmt( get_gmt_from_date( $last['time'] ), 'M j, Y g:i a' ) ) . '</strong> &mdash; ' . ( ! empty( $last['ok'] ) ? esc_html( sprintf( /* translators: 1: videos checked, 2: added, 3: skipped, 4: deferred to the next run. */ __( 'checked %1$d, added %2$d, skipped %3$d, deferred %4$d.', 'xrv-video-gallery' ), (int) $last['checked'], (int) $last['added'], (int) ( $last['skipped'] ?? 0 ), (int) ( $last['deferred'] ?? 0 ) ) ) : esc_html( $last['msg'] ) ) . ( ! empty( $last['api_msg'] ) && ! empty( $last['ok'] ) ? ' ' . esc_html( $last['api_msg'] ) : '' ) . '</p>';
 			}
 			?>
 		</div>
@@ -6042,7 +6044,7 @@ function xrv_render_settings_page() {
 		// Help / FAQ — the same bold-carat accordion used throughout, gathered as a quick-reference card.
 		xrv_faq_card( 'xrv-sec-faq', 'Questions & answers', array(
 			'Which consent mode should I choose?' =>
-				wp_kses_post( __( '<p><strong>Global</strong> fits almost everyone: EU / UK / EEA / Swiss visitors get a one-time opt-in prompt, everyone else plays in one click, and no visitor\'s browser contacts YouTube before they click play. (If you turn on <em>Warm-up on hover</em>, visitors who need no prompt open a cookie-free connection when they hover a video.) Pick <strong>Strict GDPR</strong> to prompt every visitor worldwide (the most defensible posture), or <strong>Facade only</strong> to drop the prompt entirely: still cookie-free until the click, just with no extra notice.</p>', 'xroad-videos' ) ),
+				wp_kses_post( __( '<p><strong>Global</strong> fits almost everyone: EU / UK / EEA / Swiss visitors get a one-time opt-in prompt, everyone else plays in one click, and no visitor\'s browser contacts YouTube before they click play. (If you turn on <em>Warm-up on hover</em>, visitors who need no prompt open a cookie-free connection when they hover a video.) Pick <strong>Strict GDPR</strong> to prompt every visitor worldwide (the most defensible posture), or <strong>Facade only</strong> to drop the prompt entirely: still cookie-free until the click, just with no extra notice.</p>', 'xrv-video-gallery' ) ),
 			'Do I need the YouTube Data API key?' =>
 				'<p>No, for everyday use. Pasting video links or uploading a list works with no key (you get the title and thumbnail). Without one, a channel or playlist gives its latest 15 videos with no durations, for import and for <strong>automatic sync</strong>. A free key pulls the <strong>whole channel or playlist</strong>, with durations.</p>',
 			'Will changing a video URL hurt my SEO?' =>
@@ -6099,19 +6101,19 @@ function xrv_yt_feed( $url ) {
 	if ( preg_match( '#[?&]list=([A-Za-z0-9_-]+)#', $url, $m ) ) { $q = array( 'playlist_id' => $m[1] ); }
 	elseif ( preg_match( '#youtube\.com/channel/(UC[\w-]+)#i', $url, $m ) ) { $q = array( 'channel_id' => $m[1] ); }
 	else {
-		return new WP_Error( 'xrv_yt', __( 'Without an API key, use the channel\'s /channel/UC... address or a playlist address. On YouTube: channel page, "...more", Share channel, Copy channel ID.', 'xroad-videos' ) );
+		return new WP_Error( 'xrv_yt', __( 'Without an API key, use the channel\'s /channel/UC... address or a playlist address. On YouTube: channel page, "...more", Share channel, Copy channel ID.', 'xrv-video-gallery' ) );
 	}
-	if ( ! function_exists( 'simplexml_load_string' ) ) { return new WP_Error( 'xrv_yt', __( 'This server has no XML reader, so an API key is needed.', 'xroad-videos' ) ); }
+	if ( ! function_exists( 'simplexml_load_string' ) ) { return new WP_Error( 'xrv_yt', __( 'This server has no XML reader, so an API key is needed.', 'xrv-video-gallery' ) ); }
 	$res = wp_safe_remote_get( 'https://www.youtube.com/feeds/videos.xml?' . http_build_query( $q ), array( 'timeout' => 15 ) );
 	if ( is_wp_error( $res ) ) { return new WP_Error( 'xrv_yt', $res->get_error_message() ); }
 	$code = (int) wp_remote_retrieve_response_code( $res );
 	/* translators: %d: an HTTP status code. */
-	if ( 200 !== $code ) { return new WP_Error( 'xrv_yt', sprintf( __( 'YouTube\'s feed answered with error %d. Check the channel or playlist address.', 'xroad-videos' ), $code ) ); }
+	if ( 200 !== $code ) { return new WP_Error( 'xrv_yt', sprintf( __( 'YouTube\'s feed answered with error %d. Check the channel or playlist address.', 'xrv-video-gallery' ), $code ) ); }
 	$prev = libxml_use_internal_errors( true );
 	$xml  = simplexml_load_string( wp_remote_retrieve_body( $res ), 'SimpleXMLElement', LIBXML_NONET );
 	libxml_clear_errors();
 	libxml_use_internal_errors( $prev );
-	if ( ! $xml ) { return new WP_Error( 'xrv_yt', __( 'YouTube\'s feed could not be read.', 'xroad-videos' ) ); }
+	if ( ! $xml ) { return new WP_Error( 'xrv_yt', __( 'YouTube\'s feed could not be read.', 'xrv-video-gallery' ) ); }
 	$out = array();
 	foreach ( $xml->entry as $e ) {
 		$id = (string) $e->children( 'http://www.youtube.com/xml/schemas/2015' )->videoId;
@@ -6364,7 +6366,7 @@ function xrv_import_feed( $url, &$ids, &$meta, &$errors ) {
 	$feed = xrv_yt_feed( $url );
 	if ( is_wp_error( $feed ) ) { $errors[] = $feed->get_error_message(); return; }
 	foreach ( $feed as $id => $f ) { $ids[] = (string) $id; $meta[ $id ] = $f; }
-	$errors[] = __( 'Without an API key YouTube lists only the latest 15 videos, with no durations. Add a free key to get them all.', 'xroad-videos' );
+	$errors[] = __( 'Without an API key YouTube lists only the latest 15 videos, with no durations. Add a free key to get them all.', 'xrv-video-gallery' );
 }
 function xrv_ajax_import_run() {
 	check_ajax_referer( 'xrv_import', 'nonce' );
@@ -6438,7 +6440,7 @@ function xrv_render_import_page() {
 			<li><b>3</b> Import to library</li>
 		</ol>
 		<div class="xrv-card">
-			<?php echo xrv_card_head( 'xrv-imp-add', 'upload', 'Add videos', 'Paste links, list a channel&rsquo;s playlists, or choose a file. Nothing is imported until you preview and confirm.' ); ?>
+			<?php echo wp_kses( xrv_card_head( 'xrv-imp-add', 'upload', 'Add videos', 'Paste links, list a channel&rsquo;s playlists, or choose a file. Nothing is imported until you preview and confirm.' ), xrv_admin_tags() ); ?>
 			<table class="form-table" role="presentation"><tbody>
 			<tr><th scope="row"><label for="xrv-imp-key">YouTube Data API key</label><br><span style="font-weight:400;color:#787c82;font-size:12px">optional</span></th>
 				<td><input type="text" id="xrv-imp-key" class="regular-text" value="<?php echo esc_attr( $key ); ?>" placeholder="Leave blank to import by URL (title + thumbnail only)" autocomplete="off"></td></tr>
@@ -6479,7 +6481,7 @@ function xrv_render_import_page() {
 	</div>
 	<script>window.XRV_IMP = { ajax: <?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, nonce: <?php echo wp_json_encode( wp_create_nonce( 'xrv_import' ) ); ?> };</script>
 	<?php
-	echo xrv_import_inline_js();
+	echo xrv_import_inline_js(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS
 }
 
 function xrv_import_inline_js() {
@@ -6685,9 +6687,9 @@ function xrv_admin_column( $col, $id ) {
 	if ( '' !== (string) get_post_meta( $id, '_xrv_dedicated_url', true ) ) {
 		$st = xrv_address_state( $id );
 		if ( 'old' === $st['state'] ) {
-			echo '<br><span style="color:#8a6a2a;font-size:12px">' . esc_html__( 'Old page serves its address (not handed over)', 'xroad-videos' ) . '</span>';
+			echo '<br><span style="color:#8a6a2a;font-size:12px">' . esc_html__( 'Old page serves its address (not handed over)', 'xrv-video-gallery' ) . '</span>';
 		} elseif ( 'redirect' === $st['state'] ) {
-			echo '<br><span style="color:#8a6a2a;font-size:12px">' . esc_html__( 'Redirects to its dedicated URL', 'xroad-videos' ) . '</span>';
+			echo '<br><span style="color:#8a6a2a;font-size:12px">' . esc_html__( 'Redirects to its dedicated URL', 'xrv-video-gallery' ) . '</span>';
 		}
 	}
 }
@@ -7085,10 +7087,10 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( false === file_put_contents( $tmp, $json . "\n" ) ) {
 				WP_CLI::error( 'Could not write the run log ' . $this->path );
 			}
-			if ( ! @rename( $tmp, $this->path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-				@unlink( $this->path ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
-				if ( ! @rename( $tmp, $this->path ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-					@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			if ( ! @rename( $tmp, $this->path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename, WordPress.PHP.NoSilencedErrors -- WP-CLI only; an atomic replace beside the file
+				wp_delete_file( $this->path );
+				if ( ! @rename( $tmp, $this->path ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename, WordPress.PHP.NoSilencedErrors -- WP-CLI only; an atomic replace beside the file
+					wp_delete_file( $tmp );
 					WP_CLI::error( 'Could not replace the run log ' . $this->path );
 				}
 			}
@@ -7510,7 +7512,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		$att = media_handle_sideload( array( 'name' => basename( $path ), 'tmp_name' => $tmp ), (int) $post_id, $title );
 		if ( is_wp_error( $att ) ) {
-			@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+			wp_delete_file( $tmp );
 			return $att;
 		}
 		if ( ! wp_attachment_is_image( $att ) ) {
@@ -9219,8 +9221,8 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( ! $dry ) {
 				$json = wp_json_encode( xrv_cli_scrub( $m ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
 				$tmp  = $file . '.tmp' . getmypid();
-				if ( false === $json || false === file_put_contents( $tmp, $json . "\n" ) || ! rename( $tmp, $file ) ) {
-					@unlink( $tmp ); // phpcs:ignore WordPress.PHP.NoSilencedErrors
+				if ( false === $json || false === file_put_contents( $tmp, $json . "\n" ) || ! rename( $tmp, $file ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- WP-CLI only; an atomic replace beside the file
+					wp_delete_file( $tmp );
 					WP_CLI::error( 'Could not write ' . $file );
 				}
 			}

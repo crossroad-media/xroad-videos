@@ -32,7 +32,7 @@ This plugin passes a manual security audit and should stay that way. Follow [Wor
 - **No dynamic SQL.** `$wpdb` queries are static. Do not interpolate user input into a query; if you genuinely need a variable, use `$wpdb->prepare()`.
 - **Scheme-guard server-side fetches.** Any remote fetch (thumbnail sideload, oEmbed) must be limited to `http(s)` and to fixed provider hosts. The user controls only the `url=` parameter, never the destination host.
 - **Keep PHP 7.4 compatible.** The plugin header declares `Requires PHP: 7.4`. Do not use syntax newer than that (no enums, no `readonly`, no first-class callable syntax).
-- **Internationalize new strings.** Wrap user-facing strings in `__()` / `esc_html__()` with the `xroad-videos` text domain.
+- **Internationalize new strings.** Wrap user-facing strings in `__()` / `esc_html__()` with the `xrv-video-gallery` text domain.
 
 If you believe you have found a security vulnerability, **do not open a public issue**. Follow [SECURITY.md](SECURITY.md).
 
