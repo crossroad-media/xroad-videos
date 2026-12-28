@@ -34,6 +34,10 @@ That means there is nothing for your cookie banner to block, so visitors don't g
 
 XRV reduces what is shared before a click. It doesn't make a website legally compliant by itself, and this isn't legal advice.
 
+= Questions and ideas =
+
+We're constantly improving XRV, and we'd like your help. If something is missing, confusing or broken, tell us in the support forum here or email xrv@crossroad.us. If you'd rather work on the code, it's on [GitHub](https://github.com/crossroad-media/xroad-videos).
+
 = Optional extras, all off until you turn them on =
 
 * Clickable chapters, read from the video's description
@@ -77,6 +81,10 @@ No. Without one, you can paste video addresses or bring in the latest 15 videos 
 = Does it work with my cookie banner? =
 
 Yes. The default setting works with any banner, because there is nothing to block. The setting that reads the visitor's answer currently supports CookieYes.
+
+= How do I ask a question or suggest a feature? =
+
+Use the support forum on this page, or email xrv@crossroad.us. We read what people send, and it helps us decide what to build next.
 
 = Does XRV send any data to Crossroad Media? =
 

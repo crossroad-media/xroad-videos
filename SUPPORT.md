@@ -1,6 +1,6 @@
 # Getting support
 
-Thanks for using **XRV Video Gallery**. Here is the fastest way to get help, depending on what you need.
+Thanks for using **XRV Video Gallery**. We're constantly improving it, and a lot of that starts with what people tell us. So ask, suggest and complain. Here is the fastest way to get help, depending on what you need.
 
 ## Documentation first
 
@@ -10,7 +10,7 @@ Most questions are answered in the [README](README.md): the full shortcode and b
 
 | You want to... | Go here |
 |---|---|
-| Ask a question | [Crossroad Media contact form](https://crossroad.us/contact/?utm_source=github&utm_medium=repo&utm_campaign=xroad-videos) |
+| Ask a question, share an idea or tell us how XRV is working for you | Email [xrv@crossroad.us](mailto:xrv@crossroad.us) |
 | Report a reproducible bug | [Open an issue](https://github.com/crossroad-media/xroad-videos/issues/new/choose) |
 | Request a feature | [Open an issue](https://github.com/crossroad-media/xroad-videos/issues/new/choose) |
 | Report a security vulnerability | [SECURITY.md](SECURITY.md) (never a public issue) |

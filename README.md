@@ -2,7 +2,7 @@
 
 XRV is a free WordPress video gallery plugin by [Crossroad Media](https://crossroad.us). It shows videos from **YouTube, Vimeo, Wistia, Loom, Dailymotion, TikTok and your own MP4 or WebM files** in one gallery. With the default settings, nothing loads from the video host until a visitor presses play.
 
-**[Download the latest release](https://github.com/crossroad-media/xroad-videos/releases/latest)** · [Changelog](CHANGELOG.md) · [Import guide](IMPORT.md) · [Get help](SUPPORT.md)
+**[Download the latest release](https://github.com/crossroad-media/xroad-videos/releases/latest)** · [Changelog](CHANGELOG.md) · [Import guide](IMPORT.md) · [Get help](SUPPORT.md) · [Questions and ideas](mailto:xrv@crossroad.us)
 
 Needs PHP 7.4 or later. No page builder, jQuery, build step or YouTube API key required.
 

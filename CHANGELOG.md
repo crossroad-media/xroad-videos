@@ -9,6 +9,7 @@ Preparation for the WordPress.org plugin directory. Galleries and video pages co
 - **The text domain is now `xrv-video-gallery`**, to match the plugin's future address. A site with its own translation files for `xroad-videos` needs to rename them.
 - **The consent settings say what each mode does**, and no longer name laws. The modes work the same: "Strict GDPR" is now "Strict".
 - **The plugin now states it needs WordPress 6.2 or later.** Added the WordPress.org `readme.txt` and listing images.
+- **Questions and ideas now go to xrv@crossroad.us**, in the support guide, both readmes and the issue menu.
 
 ## 2.16.0
 
