@@ -30,7 +30,7 @@ The plugin's whole purpose is that nothing third-party loads before a click.
 - [ ] All new output is escaped (`esc_html` / `esc_attr` / `esc_url`; JSON-LD via `wp_json_encode` with `JSON_HEX_TAG | JSON_HEX_AMP`).
 - [ ] Any new write path is gated by nonce **and** capability; new settings go through the Settings API with a sanitize callback.
 - [ ] No dynamic SQL was introduced (`$wpdb` queries stay static, or use `prepare()`).
-- [ ] Code stays PHP 7.4 compatible, and new user-facing strings are wrapped for translation with the `xroad-videos` text domain.
+- [ ] Code stays PHP 7.4 compatible, and new user-facing strings are wrapped for translation with the `xrv-video-gallery` text domain.
 - [ ] Any edited inline JS heredoc was syntax-checked before committing.
 
 ## Housekeeping

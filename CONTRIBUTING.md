@@ -32,7 +32,7 @@ This plugin passes a manual security audit and should stay that way. Follow [Wor
 - **No dynamic SQL.** `$wpdb` queries are static. Do not interpolate user input into a query; if you genuinely need a variable, use `$wpdb->prepare()`.
 - **Scheme-guard server-side fetches.** Any remote fetch (thumbnail sideload, oEmbed) must be limited to `http(s)` and to fixed provider hosts. The user controls only the `url=` parameter, never the destination host.
 - **Keep PHP 7.4 compatible.** The plugin header declares `Requires PHP: 7.4`. Do not use syntax newer than that (no enums, no `readonly`, no first-class callable syntax).
-- **Internationalize new strings.** Wrap user-facing strings in `__()` / `esc_html__()` with the `xroad-videos` text domain.
+- **Internationalize new strings.** Wrap user-facing strings in `__()` / `esc_html__()` with the `xrv-video-gallery` text domain.
 
 If you believe you have found a security vulnerability, **do not open a public issue**. Follow [SECURITY.md](SECURITY.md).
 
@@ -43,7 +43,7 @@ There is no automated test suite, so changes are validated by hand against a rea
 1. **Install on a WordPress site** running a consent manager (CookieYes, Cookiebot, Complianz, or similar). The consent manager is the whole point: it must have nothing to block.
 2. **Confirm the pre-click network is clean.** Open browser DevTools, Network tab, hard-reload a page with a gallery, and confirm **zero** requests to any video host or Google domain before you click. Posters should resolve from `/wp-content/uploads/`. The Network tab cannot show a `preconnect` or `dns-prefetch` (they are connections, not requests), so also hover a poster and press Tab onto one, then check the DOM: `document.querySelectorAll('link[rel=preconnect],link[rel=dns-prefetch]')` must list no video host while **Warm-up on hover** is off. For proof at the socket level, record a `chrome://net-export` log while you hover and tab.
 3. **Confirm playback on click.** One click should inject exactly one host iframe (or a native `<video>` for self-hosted), play the video, and push a single `video_play` event to `dataLayer`.
-4. **Check consent modes** if you touched consent: Global (prompt only for EU/UK/EEA/CH), Follow the cookie banner (CookieYes), Strict GDPR (prompt for everyone), Off. When a prompt is required, verify no host contact happens until Accept.
+4. **Check consent modes** if you touched consent: Global (prompt only for EU/UK/EEA/CH), Follow the cookie banner (CookieYes), Strict (prompt for everyone), Off. When a prompt is required, verify no host contact happens until Accept.
 5. **Validate inline JavaScript.** The JS is shipped inside PHP heredocs. After editing any of them, syntax-check each block (for example with Node `new Function(src)`) before committing, since a single stray quote in adjacent HTML can desync the file.
 6. **Run a payload check.** Note the front-end inline payload size (CSS + JS + SVG, raw and gzipped), admin-only JS, total PHP size and line count, and the built zip size, and flag any unexpected growth in your PR.
 

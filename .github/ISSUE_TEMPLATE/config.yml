@@ -3,6 +3,9 @@ contact_links:
   - name: Report a security vulnerability
     url: https://github.com/crossroad-media/xroad-videos/security/advisories/new
     about: Do not file public issues for vulnerabilities. Open a private security advisory, or see SECURITY.md.
+  - name: Ask a question or share an idea
+    url: "https://github.com/crossroad-media/xroad-videos/blob/main/SUPPORT.md"
+    about: Email xrv@crossroad.us. We're constantly improving XRV and we'd like to hear from you.
   - name: Contact Crossroad Media
     url: "https://crossroad.us/contact/?utm_source=github&utm_medium=repo&utm_campaign=xroad-videos"
     about: For questions, and for private or commercial inquiries that do not belong in a public issue.

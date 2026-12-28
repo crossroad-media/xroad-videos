@@ -2,7 +2,7 @@
 
 XRV is a free WordPress video gallery plugin by [Crossroad Media](https://crossroad.us). It shows videos from **YouTube, Vimeo, Wistia, Loom, Dailymotion, TikTok and your own MP4 or WebM files** in one gallery. With the default settings, nothing loads from the video host until a visitor presses play.
 
-**[Download the latest release](https://github.com/crossroad-media/xroad-videos/releases/latest)** · [Changelog](CHANGELOG.md) · [Import guide](IMPORT.md) · [Get help](SUPPORT.md)
+**[Download the latest release](https://github.com/crossroad-media/xroad-videos/releases/latest)** · [Changelog](CHANGELOG.md) · [Import guide](IMPORT.md) · [Get help](SUPPORT.md) · [Questions and ideas](mailto:xrv@crossroad.us)
 
 Needs PHP 7.4 or later. No page builder, jQuery, build step or YouTube API key required.
 
@@ -125,7 +125,7 @@ Booleans accept `true` / `false` (also `1` / `0`, `yes` / `no`, `on` / `off`).
 
 | Attribute | Default | What it does |
 |---|---|---|
-| `consent_notice` | `off` | `geo` = **Global** (opt-in prompt for EU/UK/EEA/CH; one-click + facade elsewhere, including US / CCPA), `cmp` = **Follow the cookie banner** (CookieYes; Global when no banner is found), `strict` = **Strict GDPR** (opt-in prompt for everyone), `off` = **Facade only** (no prompt). See [Privacy and consent](#privacy-and-consent). Watch pages and `[xroad-video]` embeds follow the site setting. |
+| `consent_notice` | `off` | `geo` = **Global** (opt-in prompt for EU/UK/EEA/CH; one-click + facade elsewhere), `cmp` = **Follow the cookie banner** (CookieYes; Global when no banner is found), `strict` = **Strict** (opt-in prompt for everyone), `off` = **Facade only** (no prompt). See [Privacy and consent](#privacy-and-consent). Watch pages and `[xroad-video]` embeds follow the site setting. |
 | `consent_text` | built-in | Body text of the consent prompt. |
 | `consent_button` | `Load video` | Accept-button label. |
 | `consent_decline` | `No thanks` | Decline-button label. |
@@ -192,9 +192,9 @@ On top of that baseline, the **Consent mode** (Settings → Videos → Settings,
 
 | Mode | `consent_notice` | What the visitor gets | Pre-click contact with the host |
 |---|---|---|---|
-| **Global** *(recommended)* | `geo` | EU/UK/EEA/CH visitors get the opt-in "Load video" prompt; everyone else (including US / CCPA) plays in one click | **none** (with Warm-up on hover turned on: none for prompted visitors, a hover connection for others) |
+| **Global** *(recommended)* | `geo` | EU/UK/EEA/CH visitors get the opt-in "Load video" prompt; everyone else plays in one click | **none** (with Warm-up on hover turned on: none for prompted visitors, a hover connection for others) |
 | **Follow the cookie banner** | `cmp` | one click when the visitor has granted every category in `consent_categories` (default `functional`) in the site's CookieYes banner; the opt-in prompt, with a link back to the banner's settings, when they declined or have not answered. No banner on the page: same as Global | **none** (with Warm-up on hover turned on: a hover connection only after consent) |
-| **Strict GDPR** | `strict` | opt-in prompt for **every** visitor, worldwide | **none** for anyone |
+| **Strict** | `strict` | opt-in prompt for **every** visitor, worldwide | **none** for anyone |
 | **Facade only** | `off` | no prompt or notice | **none** (with Warm-up on hover turned on: a hover connection, no data or cookies) |
 
 The opt-in prompt is declinable (× / "No thanks"), so refusing is as easy as accepting. **Global** asks first in the EU, UK, EEA and Switzerland, and plays in one click elsewhere. Galleries, watch pages and `[xroad-video]` embeds all follow the same mode.
