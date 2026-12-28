@@ -7,6 +7,8 @@ Preparation for the WordPress.org plugin directory. Galleries and video pages co
 - **The plugin list shows "XRV Video Gallery"** with a shorter description. The plugin's folder, shortcode, block and settings keep their names.
 - **WordPress's Plugin Check coding errors are fixed**: escaping at the point of output, database queries written in place, and WordPress's own function for deleting temporary files.
 - **The text domain is now `xrv-video-gallery`**, to match the plugin's future address. A site with its own translation files for `xroad-videos` needs to rename them.
+- **The consent settings say what each mode does**, and no longer name laws. The modes work the same: "Strict GDPR" is now "Strict".
+- **The plugin now states it needs WordPress 6.2 or later.** Added the WordPress.org `readme.txt` and listing images.
 
 ## 2.16.0
 

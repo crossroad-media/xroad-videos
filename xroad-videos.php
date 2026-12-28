@@ -8,6 +8,7 @@
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
+ * Requires at least: 6.2
  * Requires PHP:      7.4
  * Text Domain:       xrv-video-gallery
  *
@@ -3207,7 +3208,7 @@ function xrv_block_editor_js() {
 	blocks.registerBlockType('xroad/videos', {
 		apiVersion: 2,
 		title: 'XRV Video',
-		description: 'Privacy-first YouTube gallery (click-to-load facade).',
+		description: 'Video gallery for YouTube, Vimeo and more. Nothing loads until play.',
 		icon: 'video-alt3',
 		category: 'media',
 		example: {},
@@ -5501,7 +5502,7 @@ function xrv_render_settings_page() {
 							echo '<p class="description">In <strong>Global</strong> mode the EU/UK/EEA prompt safely shows to <em>everyone</em> (fail-safe) when region is unknown. To enable region targeting, turn on a visitor-country header from one of: '
 								. '<strong>Cloudflare</strong> &rarr; Rules &rarr; Managed Transforms &rarr; &ldquo;Add visitor location headers&rdquo; (free, one toggle); '
 								. '<strong>WP Engine</strong> &rarr; GeoTarget; an <strong>AWS CloudFront</strong> viewer-country header; or an nginx/Apache GeoIP2 module. '
-								. 'Or wire your own logic via the <code>xrv_consent_required</code> filter. <em>Strict GDPR needs no geo header; it prompts everyone.</em></p>';
+								. 'Or wire your own logic via the <code>xrv_consent_required</code> filter. <em>Strict needs no geo header; it prompts everyone.</em></p>';
 						}
 						?>
 						<p class="description"><a href="<?php echo esc_url( rest_url( 'xrv/v1/region' ) ); ?>" target="_blank" rel="noopener">Test the live region endpoint &rarr;</a></p>
@@ -5512,20 +5513,20 @@ function xrv_render_settings_page() {
 					<th scope="row"><label for="xrv-consent">Consent mode</label></th>
 					<td>
 						<select id="xrv-consent" name="xrv_settings[consent_notice]">
-							<option value="geo"    <?php selected( $s['consent_notice'], 'geo' ); ?>>Global (respects regional privacy laws including GDPR and CCPA) - recommended</option>
+							<option value="geo"    <?php selected( $s['consent_notice'], 'geo' ); ?>>Global (asks visitors in the EU, UK, EEA and Switzerland first) - recommended</option>
 							<option value="cmp"    <?php selected( $s['consent_notice'], 'cmp' ); ?>>Follow the cookie banner (CookieYes), or Global if no banner is found</option>
-							<option value="strict" <?php selected( $s['consent_notice'], 'strict' ); ?>>Strict GDPR (opt-in prompt for every visitor)</option>
+							<option value="strict" <?php selected( $s['consent_notice'], 'strict' ); ?>>Strict (asks every visitor first)</option>
 							<option value="off"    <?php selected( $s['consent_notice'], 'off' ); ?>>Facade only (no prompt)</option>
 						</select>
 						<p class="description" style="max-width:760px">
 							<?php echo wp_kses_post( __( '<strong>All three modes are cookie-free until the click.</strong> With the default settings the player makes no request, cookie, or connection to YouTube until a visitor presses play. (The opt-in <em>Warm-up on hover</em> below is the one exception: it opens a connection, with no cookies, when a visitor hovers or tabs to a video.) This setting only adds an extra consent prompt on top of that, so &ldquo;Facade only&rdquo; is still privacy-safe; it just skips the prompt.', 'xrv-video-gallery' ) ); ?>
 						</p>
 						<details class="xrv-help">
-							<summary>How the modes differ (GDPR / CCPA)</summary>
+							<summary>How the modes differ</summary>
 						<ul class="description" style="max-width:760px;list-style:disc;margin-left:1.4em">
-							<li><?php echo wp_kses_post( __( '<strong>Global</strong> (recommended): adapts to the visitor\'s region. Visitors in the EU, UK, EEA, or Switzerland get a dismissible opt-in "Load video" prompt before anything loads (GDPR / ePrivacy), and their browser makes <strong>zero</strong> contact with any Google domain until they accept (<em>Warm-up on hover</em> is suppressed for them even when it is on). Everyone else, including US / California visitors, plays in one click; because the facade shares no data with YouTube until that click, this meets the US notice-and-opt-out model (CCPA / CPRA) without adding friction. Region is detected from an edge country header (see <strong>Geo source</strong> above).', 'xrv-video-gallery' ) ); ?></li>
+							<li><?php echo wp_kses_post( __( '<strong>Global</strong> (recommended): adapts to the visitor\'s region. Visitors in the EU, UK, EEA, or Switzerland get a dismissible opt-in "Load video" prompt before anything loads, and their browser makes <strong>zero</strong> contact with any Google domain until they accept (<em>Warm-up on hover</em> is suppressed for them even when it is on). Everyone else, including US / California visitors, plays in one click, and the facade shares no data with YouTube until that click. Region is detected from an edge country header (see <strong>Geo source</strong> above).', 'xrv-video-gallery' ) ); ?></li>
 							<li><?php echo wp_kses_post( __( '<strong>Follow the cookie banner</strong>: uses the visitor\'s choice in the site\'s CookieYes banner, wherever they are. If every category in <em>Banner categories</em> is granted, the video plays in one click; if the visitor declined or has not answered yet, they get the "Load video" prompt, with a link back to the banner\'s settings. The choice is read at each click, so changing it in the banner applies at once. On pages with no CookieYes banner it behaves exactly like Global.', 'xrv-video-gallery' ) ); ?></li>
-							<li><strong>Strict GDPR</strong>: the dismissible opt-in prompt and zero-contact guarantee for <strong>every</strong> visitor worldwide, regardless of region. The most defensible posture; slightly slower first play.</li>
+							<li><strong>Strict</strong>: the dismissible opt-in prompt and zero-contact guarantee for <strong>every</strong> visitor worldwide, regardless of region. The most cautious setting, with one more click before the first play.</li>
 							<li><?php echo wp_kses_post( __( '<strong>Facade only</strong>: no prompt or notice. The click-to-load facade still applies (no YouTube contact until a click, or until a hover if <em>Warm-up on hover</em> is on), but the plugin adds no consent layer. Use only where you handle consent elsewhere or do not serve regulated regions.', 'xrv-video-gallery' ) ); ?></li>
 						</ul>
 						<p class="description" style="max-width:760px">
@@ -6045,7 +6046,7 @@ function xrv_render_settings_page() {
 		// Help / FAQ — the same bold-carat accordion used throughout, gathered as a quick-reference card.
 		xrv_faq_card( 'xrv-sec-faq', 'Questions & answers', array(
 			'Which consent mode should I choose?' =>
-				wp_kses_post( __( '<p><strong>Global</strong> fits almost everyone: EU / UK / EEA / Swiss visitors get a one-time opt-in prompt, everyone else plays in one click, and no visitor\'s browser contacts YouTube before they click play. (If you turn on <em>Warm-up on hover</em>, visitors who need no prompt open a cookie-free connection when they hover a video.) Pick <strong>Strict GDPR</strong> to prompt every visitor worldwide (the most defensible posture), or <strong>Facade only</strong> to drop the prompt entirely: still cookie-free until the click, just with no extra notice.</p>', 'xrv-video-gallery' ) ),
+				wp_kses_post( __( '<p><strong>Global</strong> fits almost everyone: EU / UK / EEA / Swiss visitors get a one-time opt-in prompt, everyone else plays in one click, and no visitor\'s browser contacts YouTube before they click play. (If you turn on <em>Warm-up on hover</em>, visitors who need no prompt open a cookie-free connection when they hover a video.) Pick <strong>Strict</strong> to prompt every visitor worldwide (the most cautious setting), or <strong>Facade only</strong> to drop the prompt entirely: still cookie-free until the click, just with no extra notice.</p>', 'xrv-video-gallery' ) ),
 			'Do I need the YouTube Data API key?' =>
 				'<p>No, for everyday use. Pasting video links or uploading a list works with no key (you get the title and thumbnail). Without one, a channel or playlist gives its latest 15 videos with no durations, for import and for <strong>automatic sync</strong>. A free key pulls the <strong>whole channel or playlist</strong>, with durations.</p>',
 			'Will changing a video URL hurt my SEO?' =>
