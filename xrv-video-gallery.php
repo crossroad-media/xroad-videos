@@ -3,12 +3,12 @@
  * Plugin Name:       XRV Video Gallery
  * Plugin URI:        https://crossroad.us
  * Description:       Free video gallery for YouTube, Vimeo and your own files. With the default settings, nothing loads from the video host until a visitor presses play.
- * Version:           2.16.0
+ * Version:           2.17.0
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
  * License URI:       https://www.gnu.org/licenses/gpl-2.0.html
- * Requires at least: 6.2
+ * Requires at least: 6.4
  * Requires PHP:      7.4
  * Text Domain:       xrv-video-gallery
  *
@@ -39,7 +39,7 @@
  * CSS, the vanilla JS, and the schema. No page builder, no ACF, no jQuery, no build step. It drops into a
  * page-builder Text module, a core Shortcode block, or the xroad/videos block, and renders identically.
  *
- * PROVIDER ROUTING. A scalar _xrv_provider meta routes every provider-specific operation (ID parser,
+ * PROVIDER ROUTING. A scalar _xrvgal_provider meta routes every provider-specific operation (ID parser,
  * embed URL, oEmbed endpoint, poster source) through a switch(). 2.0 supports youtube, vimeo, wistia,
  * loom, dailymotion, and self-hosted files; a new provider is additive, not a rewrite. The provider is
  * auto-detected from the pasted URL, so editors normally never touch the selector.
@@ -51,14 +51,157 @@ if ( ! defined( 'ABSPATH' ) ) {
 }
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
-if ( ! defined( 'XRV_VERSION' ) ) {
-	define( 'XRV_VERSION', '2.16.0' );
+if ( ! defined( 'XRVGAL_VERSION' ) ) {
+	define( 'XRVGAL_VERSION', '2.17.0' );
 }
+
+/* =================================================================================================
+ * 0. MOVING FROM THE XROAD-VIDEOS FOLDER
+ *    Up to 2.16.0 the plugin was distributed on GitHub in the folder xroad-videos, with the prefix xrv_.
+ *    Installing this edition beside it switches the old one off (they share the post type, shortcodes and
+ *    block) and, on the next request, COPIES the old settings, video details, terms and collections to the
+ *    new names. The originals stay in the database, so going back to the old plugin still works.
+ * ================================================================================================= */
+
+/** The active plugin files called xroad-videos.php, whatever their folder is called. */
+function xrvgal_old_plugin_files() {
+	$active = (array) get_option( 'active_plugins', array() );
+	if ( is_multisite() ) {
+		$active = array_merge( $active, array_keys( (array) get_site_option( 'active_sitewide_plugins', array() ) ) );
+	}
+	return array_values( array_filter( $active, function( $file ) { return 'xroad-videos.php' === basename( (string) $file ); } ) );
+}
+
+function xrvgal_switch_off_old_plugin() {
+	$old = xrvgal_old_plugin_files();
+	if ( $old ) {
+		require_once ABSPATH . 'wp-admin/includes/plugin.php';
+		deactivate_plugins( $old );
+	}
+}
+
+// The old edition is loaded in this request: switch it off and leave the page to it until the next one.
+if ( defined( 'XRV_VERSION' ) ) {
+	register_activation_hook( __FILE__, 'xrvgal_switch_off_old_plugin' );
+	add_action( 'admin_init', 'xrvgal_switch_off_old_plugin' );
+	return;
+}
+
+/* wp_loaded, not init: copying the URL bases rebuilds the rewrite rules, which needs every other plugin's post
+ * types registered, and it still runs before WordPress looks up the requested page. */
+add_action( 'wp_loaded', 'xrvgal_adopt_old_data' );
+function xrvgal_adopt_old_data() {
+	global $wpdb;
+	if ( get_option( 'xrvgal_adopted' ) || wp_installing() ) {
+		return;
+	}
+	// One request does the copy. Every step skips what is already there, so a killed run can be repeated.
+	if ( ! add_option( 'xrvgal_adopting', time(), '', false ) ) {
+		if ( time() - (int) get_option( 'xrvgal_adopting' ) < 5 * MINUTE_IN_SECONDS ) {
+			return;
+		}
+		update_option( 'xrvgal_adopting', time(), false );
+	}
+
+	// phpcs:disable WordPress.DB.DirectDatabaseQuery -- a one-time copy inside core tables; caches are flushed below
+	$wpdb->query( $wpdb->prepare(
+		"INSERT INTO {$wpdb->postmeta} (post_id, meta_key, meta_value)
+		SELECT o.post_id, CONCAT('_xrvgal_', SUBSTRING(o.meta_key, 6)), o.meta_value FROM {$wpdb->postmeta} o
+		WHERE o.meta_key LIKE %s AND NOT EXISTS (
+			SELECT 1 FROM {$wpdb->postmeta} n WHERE n.post_id = o.post_id AND n.meta_key = CONCAT('_xrvgal_', SUBSTRING(o.meta_key, 6))
+		)",
+		$wpdb->esc_like( '_xrv_' ) . '%'
+	) );
+
+	foreach ( array( 'xrv_series' => 'xrvgal_series', 'xrv_audience' => 'xrvgal_audience', 'xrv_topic' => 'xrvgal_topic' ) as $old => $new ) {
+		$terms = $wpdb->get_results( $wpdb->prepare(
+			"SELECT t.name, t.slug, tt.description, tt.term_taxonomy_id FROM {$wpdb->term_taxonomy} tt INNER JOIN {$wpdb->terms} t ON t.term_id = tt.term_id WHERE tt.taxonomy = %s",
+			$old
+		) );
+		$counts = array();
+		foreach ( $terms as $term ) {
+			$found = get_term_by( 'slug', $term->slug, $new );
+			$added = $found ? array( 'term_taxonomy_id' => $found->term_taxonomy_id ) : wp_insert_term( wp_slash( $term->name ), $new, array( 'slug' => $term->slug, 'description' => wp_slash( $term->description ) ) );
+			if ( is_wp_error( $added ) ) {
+				continue;
+			}
+			$tt_id = (int) $added['term_taxonomy_id'];
+			$wpdb->query( $wpdb->prepare(
+				"INSERT INTO {$wpdb->term_relationships} (object_id, term_taxonomy_id, term_order)
+				SELECT o.object_id, %d, o.term_order FROM {$wpdb->term_relationships} o
+				WHERE o.term_taxonomy_id = %d AND NOT EXISTS (
+					SELECT 1 FROM {$wpdb->term_relationships} n WHERE n.object_id = o.object_id AND n.term_taxonomy_id = %d
+				)",
+				$tt_id,
+				$term->term_taxonomy_id,
+				$tt_id
+			) );
+			$counts[] = $tt_id;
+		}
+		if ( $counts ) {
+			wp_update_term_count_now( $counts, $new );
+		}
+	}
+
+	$collections = $wpdb->get_results( "SELECT * FROM {$wpdb->posts} WHERE post_type = 'xrv_collection' AND post_status NOT IN ('trash', 'auto-draft')" );
+	foreach ( $collections as $c ) {
+		if ( $wpdb->get_var( $wpdb->prepare( "SELECT post_id FROM {$wpdb->postmeta} WHERE meta_key = '_xrvgal_adopted_from' AND meta_value = %s", $c->ID ) ) ) {
+			continue;
+		}
+		$meta = array( '_xrvgal_adopted_from' => (string) $c->ID );
+		foreach ( array( 'video_ids', 'layout', 'orderby' ) as $k ) {
+			$meta[ '_xrvgal_c_' . $k ] = (string) get_post_meta( $c->ID, '_xrvc_' . $k, true );
+		}
+		wp_insert_post( wp_slash( array(
+			'post_type'   => 'xrvgal_collection',
+			'post_title'  => $c->post_title,
+			'post_name'   => $c->post_name,
+			'post_status' => $c->post_status,
+			'post_author' => $c->post_author,
+			'post_date'   => $c->post_date,
+			'menu_order'  => $c->menu_order,
+			'meta_input'  => $meta,
+		) ) );
+	}
+	// phpcs:enable WordPress.DB.DirectDatabaseQuery
+	wp_cache_flush();
+
+	foreach ( array( 'settings', 'permalinks', 'yt_api_key', 'sync_last', 'adhoc_thumbs', 'delete_data_on_uninstall', 'delete_thumbs_on_uninstall' ) as $name ) {
+		$value = get_option( 'xrv_' . $name );
+		if ( false !== $value && false === get_option( 'xrvgal_' . $name ) ) {
+			add_option( 'xrvgal_' . $name, $value, '', ! in_array( $name, array( 'adhoc_thumbs', 'sync_last' ), true ) );
+		}
+	}
+	// The two editions share the videos. Without these, deleting the old plugin can never delete them.
+	delete_option( 'xrv_delete_data_on_uninstall' );
+	delete_option( 'xrv_delete_thumbs_on_uninstall' );
+	wp_clear_scheduled_hook( 'xrv_sync_event' );
+
+	flush_rewrite_rules();
+	update_option( 'xrvgal_adopted', XRVGAL_VERSION );
+	delete_option( 'xrvgal_adopting' );
+}
+
+/* Site code written for the old hook names keeps working; WordPress logs a deprecation notice for each one. */
+foreach ( array(
+		'card_date_format', 'consent_required', 'dedicated_redirect_status', 'handover_query_vars',
+		'inline_script_attrs', 'list_name', 'lock_stale_after', 'org_id',
+		'poster_sizes', 'seed_terms', 'single_chrome_css', 'synonym_map',
+		'video_language', 'video_schema', 'watch_page_off_status', 'watch_page_off_url'
+	) as $xrvgal_hook ) {
+	add_filter( 'xrvgal_' . $xrvgal_hook, function( ...$args ) use ( $xrvgal_hook ) {
+		return has_filter( 'xrv_' . $xrvgal_hook ) ? apply_filters_deprecated( 'xrv_' . $xrvgal_hook, $args, '2.17.0', 'xrvgal_' . $xrvgal_hook ) : $args[0];
+	}, 5, 9 );
+}
+unset( $xrvgal_hook );
+add_action( 'xrvgal_library_changed', function( ...$args ) {
+	do_action_deprecated( 'xrv_library_changed', $args, '2.17.0', 'xrvgal_library_changed' );
+}, 5, 9 );
 
 /* =================================================================================================
  * 1. DATA MODEL  (this plugin owns the post type)
  *    We register `xroad_video` as the curated source for the grid. has_archive is false by default: a
- *    card can link out to a dedicated page per video via the _xrv_dedicated_url meta, so the CPT itself
+ *    card can link out to a dedicated page per video via the _xrvgal_dedicated_url meta, so the CPT itself
  *    only needs to feed the gallery rather than expose its own archive.
  * ================================================================================================= */
 
@@ -66,8 +209,8 @@ if ( ! defined( 'XRV_VERSION' ) ) {
  * collection/archive base (empty = no archive). Editable in Settings, but changing a base that is already
  * live is an SEO risk (see the in-UI warning + two-part test), so the form gates each change behind a
  * confirmation checkbox. */
-function xrv_permalinks() {
-	return wp_parse_args( (array) get_option( 'xrv_permalinks', array() ), array(
+function xrvgal_permalinks() {
+	return wp_parse_args( (array) get_option( 'xrvgal_permalinks', array() ), array(
 		'single'  => 'video',
 		'archive' => '',
 		'front'   => 1, // 2.15.0: 0 leaves the site's permalink front out of video URLs (/video/{slug}/, not /blog/video/{slug}/)
@@ -75,32 +218,32 @@ function xrv_permalinks() {
 }
 
 /* 2.11.0: the site's permalink front ("blog" for /blog/%category%/%postname%/), without slashes.
- * Video URLs carry it unless the 'front' switch in xrv_permalinks is off (2.15.0): see xrv_video_front(). */
-function xrv_permalink_front() {
+ * Video URLs carry it unless the 'front' switch in xrvgal_permalinks is off (2.15.0): see xrvgal_video_front(). */
+function xrvgal_permalink_front() {
 	global $wp_rewrite;
 	return ( $wp_rewrite instanceof WP_Rewrite ) ? trim( (string) $wp_rewrite->front, '/' ) : '';
 }
 
 /* 2.15.0: the front VIDEO URLs really carry: the site's front, or '' when it is switched off for videos.
  * $use overrides the stored switch (a planned change that has not been saved yet). */
-function xrv_video_front( $use = null ) {
+function xrvgal_video_front( $use = null ) {
 	if ( null === $use ) {
-		$use = xrv_permalinks()['front'];
+		$use = xrvgal_permalinks()['front'];
 	}
-	return $use ? xrv_permalink_front() : '';
+	return $use ? xrvgal_permalink_front() : '';
 }
 
 /* 2.11.0: sanitize one URL base the way 2.10.0 did (sanitize_title), but REJECT a base that repeats the
  * permalink front ("blog/videos" on an /blog/ site) instead of mangling it into "blogvideos".
- * Returns the base, $fallback for an empty value, or WP_Error( 'xrv_base_has_front' ). */
-function xrv_sanitize_permalink_base( $raw, $fallback = '' ) {
+ * Returns the base, $fallback for an empty value, or WP_Error( 'xrvgal_base_has_front' ). */
+function xrvgal_sanitize_permalink_base( $raw, $fallback = '' ) {
 	$raw   = is_scalar( $raw ) ? trim( (string) $raw ) : '';
-	$front = strtolower( xrv_permalink_front() );
+	$front = strtolower( xrvgal_permalink_front() );
 	if ( '' !== $front ) {
 		$probe = strtolower( trim( $raw, "/ \t" ) );
 		if ( $probe === $front || 0 === strpos( $probe, $front . '/' ) ) {
 			/* translators: %s: the site's permalink front, e.g. "blog". */
-			return new WP_Error( 'xrv_base_has_front', sprintf( __( 'Enter the base without the permalink front "%1$s": type "videos", not "%1$s/videos". Whether the front is part of video URLs is its own setting.', 'xrv-video-gallery' ), $front ) );
+			return new WP_Error( 'xrvgal_base_has_front', sprintf( __( 'Enter the base without the permalink front "%1$s": type "videos", not "%1$s/videos". Whether the front is part of video URLs is its own setting.', 'xrv-video-gallery' ), $front ) );
 		}
 	}
 	$base = sanitize_title( $raw );
@@ -110,33 +253,33 @@ function xrv_sanitize_permalink_base( $raw, $fallback = '' ) {
 /* 2.11.0: the ONE writer for the video URL structure (Settings form and WP-CLI). Returns the stored
  * array or a WP_Error; the option hooks below rebuild the rewrite rules whenever the value changes.
  * 2.15.0: $front is 1 or 0 (keep or leave out the site's permalink front); null keeps the stored value. */
-function xrv_set_permalinks( $single, $archive, $front = null ) {
-	$s = xrv_sanitize_permalink_base( $single, 'video' );
+function xrvgal_set_permalinks( $single, $archive, $front = null ) {
+	$s = xrvgal_sanitize_permalink_base( $single, 'video' );
 	if ( is_wp_error( $s ) ) { return $s; }
-	$a = xrv_sanitize_permalink_base( $archive, '' );
+	$a = xrvgal_sanitize_permalink_base( $archive, '' );
 	if ( is_wp_error( $a ) ) { return $a; }
-	$new = array( 'single' => $s, 'archive' => $a, 'front' => ( null === $front ? xrv_permalinks()['front'] : $front ) ? 1 : 0 );
-	update_option( 'xrv_permalinks', $new );
+	$new = array( 'single' => $s, 'archive' => $a, 'front' => ( null === $front ? xrvgal_permalinks()['front'] : $front ) ? 1 : 0 );
+	update_option( 'xrvgal_permalinks', $new );
 	return $new;
 }
 
 /* 2.11.0: re-register the post type with the current bases, then flush, so a changed (or restored, or
- * deleted) xrv_permalinks takes effect in the same request with no gap and no stale rules. */
-function xrv_rebuild_video_rewrites() {
+ * deleted) xrvgal_permalinks takes effect in the same request with no gap and no stale rules. */
+function xrvgal_rebuild_video_rewrites() {
 	// Unregister first: re-registering alone adds the new archive rule but never removes the old one.
 	if ( function_exists( 'unregister_post_type' ) && post_type_exists( 'xroad_video' ) ) {
 		unregister_post_type( 'xroad_video' );
 	}
-	xrv_register_data_model();
+	xrvgal_register_data_model();
 	flush_rewrite_rules();
 }
-add_action( 'add_option_xrv_permalinks', 'xrv_rebuild_video_rewrites', 10, 0 );
-add_action( 'update_option_xrv_permalinks', 'xrv_rebuild_video_rewrites', 10, 0 );
-add_action( 'delete_option_xrv_permalinks', 'xrv_rebuild_video_rewrites', 10, 0 );
+add_action( 'add_option_xrvgal_permalinks', 'xrvgal_rebuild_video_rewrites', 10, 0 );
+add_action( 'update_option_xrvgal_permalinks', 'xrvgal_rebuild_video_rewrites', 10, 0 );
+add_action( 'delete_option_xrvgal_permalinks', 'xrvgal_rebuild_video_rewrites', 10, 0 );
 
-add_action( 'init', 'xrv_register_data_model' );
-function xrv_register_data_model() {
-	$pl = xrv_permalinks();
+add_action( 'init', 'xrvgal_register_data_model' );
+function xrvgal_register_data_model() {
+	$pl = xrvgal_permalinks();
 
 	register_post_type( 'xroad_video', array(
 		'labels' => array(
@@ -159,7 +302,7 @@ function xrv_register_data_model() {
 		'rewrite'       => array( 'slug' => $pl['single'], 'with_front' => (bool) $pl['front'] ),  // single-post base (admin-selected, write-once); with_front also governs the archive
 		// A video is defined entirely by its meta (URL, poster, taxonomy), not post body — so we drop
 		// 'editor' to collapse the screen to a single title field + the Video Details box. The front-end
-		// single page is built from meta by xrv_single_content(), so no post_content is needed.
+		// single page is built from meta by xrvgal_single_content(), so no post_content is needed.
 		'supports'      => array( 'title', 'thumbnail', 'page-attributes' ), // page-attributes => menu_order: the numeric Order field (Post Attributes)
 	) );
 
@@ -167,9 +310,9 @@ function xrv_register_data_model() {
 	// All non-hierarchical and REST-exposed so the block editor and future tooling can read them. Sites
 	// add their own terms; nothing is pre-seeded.
 	$taxonomies = array(
-		'xrv_series'    => 'Series',
-		'xrv_audience'  => 'Audience',
-		'xrv_topic'     => 'Topic',
+		'xrvgal_series'    => 'Series',
+		'xrvgal_audience'  => 'Audience',
+		'xrvgal_topic'     => 'Topic',
 	);
 	foreach ( $taxonomies as $slug => $label ) {
 		register_taxonomy( $slug, 'xroad_video', array(
@@ -188,7 +331,7 @@ function xrv_register_data_model() {
 	// block), so publicly_queryable / rewrite / has_archive are all off — it adds ZERO front-end rewrite
 	// rules, so no flush is needed for it to work. Slug = post_name (looked up with get_page_by_path);
 	// page-attributes gives menu_order to order the collection list.
-	register_post_type( 'xrv_collection', array(
+	register_post_type( 'xrvgal_collection', array(
 		'labels' => array(
 			'name'               => 'Collections',
 			'singular_name'      => 'Collection',
@@ -219,8 +362,8 @@ function xrv_register_data_model() {
  * (16:9) and a mobile-friendly portrait crop (3:4) ready without manual work. Hard crops (the `true`) keep
  * a predictable shape across a mixed library. The responsive grid already serves the smallest sufficient
  * 'large' rendition via srcset; these add purpose-built desktop/mobile shapes for art-directed posters. */
-add_action( 'after_setup_theme', 'xrv_register_image_sizes' );
-function xrv_register_image_sizes() {
+add_action( 'after_setup_theme', 'xrvgal_register_image_sizes' );
+function xrvgal_register_image_sizes() {
 	add_image_size( 'xrv-poster', 1280, 720, true );        // desktop / grid card (16:9)
 	add_image_size( 'xrv-poster-mobile', 720, 960, true );  // mobile portrait (3:4)
 }
@@ -228,23 +371,23 @@ function xrv_register_image_sizes() {
 /* -------------------------------------------------------------------------------------------------
  * 1a. Net-new scalar meta. Native register_post_meta (no ACF). All single, REST-exposed, edit-gated.
  * ------------------------------------------------------------------------------------------------- */
-add_action( 'init', 'xrv_register_meta' );
-function xrv_register_meta() {
+add_action( 'init', 'xrvgal_register_meta' );
+function xrvgal_register_meta() {
 	$fields = array(
-		'_xrv_provider'      => 'string',  // youtube | vimeo | wistia | loom | dailymotion | file
-		'_xrv_video_hash'    => 'string',  // optional privacy hash (Vimeo unlisted / domain-private videos)
-		'_xrv_video_id'      => 'string',  // the platform video ID (11 chars for YouTube)
-		'_xrv_source_url'    => 'string',  // canonical watch URL
-		'_xrv_dedicated_url' => 'string',  // legacy optional: a custom page the title links to (still honored)
-		'_xrv_watch_page'    => 'string',  // '0' = no standalone watch page; default (absent/'1') = on
-		'_xrv_duration_iso'  => 'string',  // ISO 8601, e.g. PT12M30S
-		'_xrv_upload_date'   => 'string',  // YYYY-MM-DD
-		'_xrv_description'    => 'string', // plain-language summary
-		'_xrv_local_thumb_id' => 'integer', // media-library attachment ID for the locally stored poster
-		'_xrv_mobile_thumb_id' => 'integer', // optional: separate portrait/square poster shown on phones
-		'_xrv_transcript'    => 'string',  // full transcript -> VideoObject.transcript (rich results + AI citation)
-		'_xrv_chapters'      => 'string',  // "M:SS Label" per line -> hasPart Clip[] (key-moments rich result)
-		'_xrv_speakers'      => 'string',  // 2.13.0: speaker / panelist names, comma-separated; searchable, not shown
+		'_xrvgal_provider'      => 'string',  // youtube | vimeo | wistia | loom | dailymotion | file
+		'_xrvgal_video_hash'    => 'string',  // optional privacy hash (Vimeo unlisted / domain-private videos)
+		'_xrvgal_video_id'      => 'string',  // the platform video ID (11 chars for YouTube)
+		'_xrvgal_source_url'    => 'string',  // canonical watch URL
+		'_xrvgal_dedicated_url' => 'string',  // legacy optional: a custom page the title links to (still honored)
+		'_xrvgal_watch_page'    => 'string',  // '0' = no standalone watch page; default (absent/'1') = on
+		'_xrvgal_duration_iso'  => 'string',  // ISO 8601, e.g. PT12M30S
+		'_xrvgal_upload_date'   => 'string',  // YYYY-MM-DD
+		'_xrvgal_description'    => 'string', // plain-language summary
+		'_xrvgal_local_thumb_id' => 'integer', // media-library attachment ID for the locally stored poster
+		'_xrvgal_mobile_thumb_id' => 'integer', // optional: separate portrait/square poster shown on phones
+		'_xrvgal_transcript'    => 'string',  // full transcript -> VideoObject.transcript (rich results + AI citation)
+		'_xrvgal_chapters'      => 'string',  // "M:SS Label" per line -> hasPart Clip[] (key-moments rich result)
+		'_xrvgal_speakers'      => 'string',  // 2.13.0: speaker / panelist names, comma-separated; searchable, not shown
 	);
 	foreach ( $fields as $key => $type ) {
 		register_post_meta( 'xroad_video', $key, array(
@@ -255,21 +398,21 @@ function xrv_register_meta() {
 		) );
 	}
 
-	// 2.9.0: collection meta (_xrvc_video_ids, _xrvc_layout) is written/read directly via update/get_post_meta
+	// 2.9.0: collection meta (_xrvgal_c_video_ids, _xrvgal_c_layout) is written/read directly via update/get_post_meta
 	// in the collection editor + resolver — no register_post_meta needed (no REST/headless consumer).
 }
 
 /* -------------------------------------------------------------------------------------------------
  * 1b. Activation. Register the CPT + taxonomies so rewrite rules are correct, then flush once. The
  *     plugin ships with NO preset terms — every site defines its own Series / Audience / Topic vocabulary
- *     in the taxonomy editor. A site can pre-seed terms via the `xrv_seed_terms` filter (returning a
+ *     in the taxonomy editor. A site can pre-seed terms via the `xrvgal_seed_terms` filter (returning a
  *     [ taxonomy => [ slug => name ] ] map); each insert is guarded by term_exists so it is idempotent.
  * ------------------------------------------------------------------------------------------------- */
-register_activation_hook( __FILE__, 'xrv_activate' );
-function xrv_activate() {
-	xrv_register_data_model(); // Ensure CPT + taxonomies exist before inserting any terms.
+register_activation_hook( __FILE__, 'xrvgal_activate' );
+function xrvgal_activate() {
+	xrvgal_register_data_model(); // Ensure CPT + taxonomies exist before inserting any terms.
 
-	$terms = apply_filters( 'xrv_seed_terms', array() );
+	$terms = apply_filters( 'xrvgal_seed_terms', array() );
 	if ( is_array( $terms ) ) {
 		foreach ( $terms as $tax => $set ) {
 			if ( ! taxonomy_exists( $tax ) || ! is_array( $set ) ) {
@@ -283,14 +426,14 @@ function xrv_activate() {
 		}
 	}
 
-	update_option( 'xrv_version', XRV_VERSION );
+	update_option( 'xrvgal_version', XRVGAL_VERSION );
 	flush_rewrite_rules();
 }
-register_deactivation_hook( __FILE__, 'xrv_deactivate_rewrites' );
+register_deactivation_hook( __FILE__, 'xrvgal_deactivate_rewrites' );
 /* 2.11.0: a bare flush on deactivation still saw xroad_video registered (init already ran in this request),
  * so it wrote the video rules straight back. Unregister the post type first (that drops its permastruct and
  * archive rules), then flush. unregister_post_type() is WP 4.5+, hence the guard. */
-function xrv_deactivate_rewrites() {
+function xrvgal_deactivate_rewrites() {
 	if ( function_exists( 'unregister_post_type' ) && post_type_exists( 'xroad_video' ) ) {
 		unregister_post_type( 'xroad_video' );
 	}
@@ -299,59 +442,59 @@ function xrv_deactivate_rewrites() {
 
 /* On a plugin UPDATE (a fresh activation already flushes), re-flush rewrite rules once when the stored
  * version changes, so a changed default base (e.g. /video/) starts resolving without a manual re-save. */
-add_action( 'admin_init', 'xrv_maybe_flush_on_update' );
-function xrv_maybe_flush_on_update() {
-	if ( get_option( 'xrv_version' ) !== XRV_VERSION ) {
-		xrv_register_data_model();
+add_action( 'admin_init', 'xrvgal_maybe_flush_on_update' );
+function xrvgal_maybe_flush_on_update() {
+	if ( get_option( 'xrvgal_version' ) !== XRVGAL_VERSION ) {
+		xrvgal_register_data_model();
 		flush_rewrite_rules();
-		update_option( 'xrv_version', XRV_VERSION );
+		update_option( 'xrvgal_version', XRVGAL_VERSION );
 	}
 }
 
 /* Set the video URL structure and flush rewrite rules. Editable, but each change is gated behind a
  * confirmation box in Settings (the editor must run the two-part test) since live URLs depend on it. */
-add_action( 'admin_post_xrv_lock_urls', 'xrv_lock_urls_handler' );
-function xrv_lock_urls_handler() {
+add_action( 'admin_post_xrvgal_lock_urls', 'xrvgal_lock_urls_handler' );
+function xrvgal_lock_urls_handler() {
 	if ( ! current_user_can( 'manage_options' ) ) { wp_die( 'forbidden' ); }
-	check_admin_referer( 'xrv_lock_urls' );
+	check_admin_referer( 'xrvgal_lock_urls' );
 	// Changeable, but every change is gated behind the confirmation box (the editor must have run the
-	// two-part test in the UI). 2.11.0: xrv_set_permalinks() is the one writer (its option hooks re-register
+	// two-part test in the UI). 2.11.0: xrvgal_set_permalinks() is the one writer (its option hooks re-register
 	// the CPT and flush). A rejected base comes back as a WP_Error; only a whitelisted CODE goes into the
 	// redirect, and the Settings card maps it to fixed text, so nothing typed is ever echoed back.
-	$args = array( 'xrv_urls' => '0' );
-	if ( ! empty( $_POST['xrv_confirm'] ) ) {
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized by xrv_set_permalinks()
-		$single  = isset( $_POST['xrv_single'] ) ? wp_unslash( $_POST['xrv_single'] ) : '';
-		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized by xrv_set_permalinks()
-		$archive = isset( $_POST['xrv_archive'] ) ? wp_unslash( $_POST['xrv_archive'] ) : '';
+	$args = array( 'xrvgal_urls' => '0' );
+	if ( ! empty( $_POST['xrvgal_confirm'] ) ) {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized by xrvgal_set_permalinks()
+		$single  = isset( $_POST['xrvgal_single'] ) ? wp_unslash( $_POST['xrvgal_single'] ) : '';
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- sanitized by xrvgal_set_permalinks()
+		$archive = isset( $_POST['xrvgal_archive'] ) ? wp_unslash( $_POST['xrvgal_archive'] ) : '';
 		// 2.15.0: the front checkbox only exists on a site that has a front; without its marker, keep the stored value.
-		$front   = isset( $_POST['xrv_front_shown'] ) ? ( empty( $_POST['xrv_no_front'] ) ? 1 : 0 ) : null;
-		$fired   = did_action( 'add_option_xrv_permalinks' ) + did_action( 'update_option_xrv_permalinks' );
-		$result  = xrv_set_permalinks( $single, $archive, $front );
+		$front   = isset( $_POST['xrvgal_front_shown'] ) ? ( empty( $_POST['xrvgal_no_front'] ) ? 1 : 0 ) : null;
+		$fired   = did_action( 'add_option_xrvgal_permalinks' ) + did_action( 'update_option_xrvgal_permalinks' );
+		$result  = xrvgal_set_permalinks( $single, $archive, $front );
 		if ( is_wp_error( $result ) ) {
 			$args = array(
-				'xrv_urls' => 'err',
-				'xrv_code' => ( 'xrv_base_has_front' === $result->get_error_code() ) ? 'base_has_front' : 'invalid',
+				'xrvgal_urls' => 'err',
+				'xrvgal_code' => ( 'xrvgal_base_has_front' === $result->get_error_code() ) ? 'base_has_front' : 'invalid',
 			);
 		} else {
 			// An unchanged value fires no option hook, so rebuild here: saving the same bases again stays a
 			// manual "repair the video rewrite rules" button.
-			if ( did_action( 'add_option_xrv_permalinks' ) + did_action( 'update_option_xrv_permalinks' ) === $fired ) {
-				xrv_rebuild_video_rewrites();
+			if ( did_action( 'add_option_xrvgal_permalinks' ) + did_action( 'update_option_xrvgal_permalinks' ) === $fired ) {
+				xrvgal_rebuild_video_rewrites();
 			}
-			$args = array( 'xrv_urls' => '1' );
+			$args = array( 'xrvgal_urls' => '1' );
 		}
 	}
-	wp_safe_redirect( add_query_arg( $args, admin_url( 'edit.php?post_type=xroad_video&page=xrv-settings' ) ) . '#xrv-sec-urls' );
+	wp_safe_redirect( add_query_arg( $args, admin_url( 'edit.php?post_type=xroad_video&page=xrvgal-settings' ) ) . '#xrv-sec-urls' );
 	exit;
 }
 
 /* 2.11.0: the full public address for a video base, permalink front included (unless it is switched off
- * for videos, 2.15.0), e.g. xrv_video_base_url( 'videos', 'example-video' ) gives
+ * for videos, 2.15.0), e.g. xrvgal_video_base_url( 'videos', 'example-video' ) gives
  * https://example.org/blog/videos/example-video/ on an /blog/%category%/%postname%/ site.
  * An empty $slug gives the base itself (the archive URL); an empty $base too gives home plus the front. */
-function xrv_video_base_url( $base, $slug = '' ) {
-	$parts = array( xrv_video_front(), trim( (string) $base, '/' ), trim( (string) $slug, '/' ) );
+function xrvgal_video_base_url( $base, $slug = '' ) {
+	$parts = array( xrvgal_video_front(), trim( (string) $base, '/' ), trim( (string) $slug, '/' ) );
 	$path  = implode( '/', array_filter( $parts, 'strlen' ) );
 	return home_url( user_trailingslashit( '/' . $path ) );
 }
@@ -363,12 +506,12 @@ function xrv_video_base_url( $base, $slug = '' ) {
  * ================================================================================================= */
 
 /** Whitelist of providers xroad-videos can render. */
-function xrv_providers() {
+function xrvgal_providers() {
 	return array( 'youtube', 'vimeo', 'wistia', 'loom', 'dailymotion', 'tiktok', 'file' );
 }
 
 /** Sniff the provider from a pasted URL. Returns '' when nothing matches (caller falls back to youtube). */
-function xrv_detect_provider( $url ) {
+function xrvgal_detect_provider( $url ) {
 	$url = trim( (string) $url );
 	if ( $url === '' ) { return ''; }
 	if ( preg_match( '#(?:youtube(?:-nocookie)?\.com|youtu\.be)#i', $url ) ) { return 'youtube'; }
@@ -382,7 +525,7 @@ function xrv_detect_provider( $url ) {
 }
 
 /** Vimeo unlisted / domain-private videos carry a privacy hash (vimeo.com/{id}/{hash}). '' otherwise. */
-function xrv_extract_video_hash( $url, $provider = 'youtube' ) {
+function xrvgal_extract_video_hash( $url, $provider = 'youtube' ) {
 	if ( 'vimeo' !== $provider ) { return ''; }
 	$url = trim( (string) $url );
 	if ( preg_match( '#vimeo\.com/\d+/([A-Za-z0-9]+)#i', $url, $m ) ) { return $m[1]; }
@@ -391,7 +534,7 @@ function xrv_extract_video_hash( $url, $provider = 'youtube' ) {
 }
 
 /** Whole seconds (from an oEmbed duration) -> ISO 8601 (PT#H#M#S), so the existing clock + sort reuse it. */
-function xrv_seconds_to_iso( $sec ) {
+function xrvgal_seconds_to_iso( $sec ) {
 	$sec = (int) $sec;
 	if ( $sec <= 0 ) { return ''; }
 	$h = intdiv( $sec, 3600 ); $m = intdiv( $sec % 3600, 60 ); $s = $sec % 60;
@@ -403,7 +546,7 @@ function xrv_seconds_to_iso( $sec ) {
 }
 
 /** Extract the platform video ID from a pasted URL (or a bare ID). Returns '' if none found. */
-function xrv_extract_video_id( $url, $provider = 'youtube' ) {
+function xrvgal_extract_video_id( $url, $provider = 'youtube' ) {
 	$url = trim( (string) $url );
 	if ( $url === '' ) {
 		return '';
@@ -411,7 +554,7 @@ function xrv_extract_video_id( $url, $provider = 'youtube' ) {
 	switch ( $provider ) {
 		case 'vimeo':
 			// Vimeo IDs are numeric; accept a bare ID or a player/clip URL (the privacy hash, if any,
-			// is captured separately by xrv_extract_video_hash()).
+			// is captured separately by xrvgal_extract_video_hash()).
 			if ( preg_match( '/(?:vimeo\.com\/|video\/)(\d+)/', $url, $m ) ) {
 				return $m[1];
 			}
@@ -466,9 +609,9 @@ function xrv_extract_video_id( $url, $provider = 'youtube' ) {
 }
 
 /** Ordered list of candidate thumbnail source URLs to try when sideloading the local poster. */
-function xrv_thumb_candidates( $id, $provider = 'youtube', $is_short = false ) {
+function xrvgal_thumb_candidates( $id, $provider = 'youtube', $is_short = false ) {
 	// Only YouTube has stable ID-derived poster URLs. Every other host's poster comes from its oEmbed
-	// thumbnail_url, which the save / import path passes to xrv_sideload_thumbnail() explicitly, so this
+	// thumbnail_url, which the save / import path passes to xrvgal_sideload_thumbnail() explicitly, so this
 	// returns an empty list for them (no third-party thumbnail relay, no broken ID guesses).
 	if ( 'youtube' !== $provider ) {
 		return array();
@@ -492,7 +635,7 @@ function xrv_thumb_candidates( $id, $provider = 'youtube', $is_short = false ) {
 }
 
 /** The privacy-enhanced embed URL injected ON CLICK only. autoplay=1 because the click is the consent. */
-function xrv_embed_url( $id, $provider = 'youtube', $hash = '' ) {
+function xrvgal_embed_url( $id, $provider = 'youtube', $hash = '' ) {
 	switch ( $provider ) {
 		case 'vimeo':
 			// dnt=1 is Vimeo's do-not-track flag; title/byline/portrait stripped for a clean player.
@@ -522,14 +665,14 @@ function xrv_embed_url( $id, $provider = 'youtube', $hash = '' ) {
 }
 
 /** The remote thumbnail URL used as a SECONDARY thumbnailUrl in schema (not on the rendered card). */
-function xrv_remote_thumb_url( $id, $provider = 'youtube' ) {
+function xrvgal_remote_thumb_url( $id, $provider = 'youtube' ) {
 	// YouTube has a stable ID-based poster URL. Other hosts expose their poster via oEmbed, which is
 	// sideloaded into the LOCAL poster, so there is no separate remote URL to advertise here.
 	return ( 'youtube' === $provider ) ? 'https://i.ytimg.com/vi/' . $id . '/hqdefault.jpg' : '';
 }
 
 /** The canonical watch URL for a video, used for schema contentUrl and as a source-URL fallback. */
-function xrv_watch_url( $id, $provider = 'youtube' ) {
+function xrvgal_watch_url( $id, $provider = 'youtube' ) {
 	switch ( $provider ) {
 		case 'vimeo':
 			return 'https://vimeo.com/' . $id;
@@ -555,7 +698,7 @@ function xrv_watch_url( $id, $provider = 'youtube' ) {
  * 2a. No-API-key metadata lookup. oEmbed returns title + author + thumbnail with no key and no auth.
  *     Runs server-side on first save to prefill the title and description so schema is never blank.
  * ------------------------------------------------------------------------------------------------- */
-function xrv_fetch_oembed( $watch_url, $provider = 'youtube' ) {
+function xrvgal_fetch_oembed( $watch_url, $provider = 'youtube' ) {
 	switch ( $provider ) {
 		case 'vimeo':
 			$endpoint = 'https://vimeo.com/api/oembed.json?url=' . rawurlencode( $watch_url );
@@ -593,16 +736,16 @@ function xrv_fetch_oembed( $watch_url, $provider = 'youtube' ) {
  *     checked (not image bytes) because YouTube serves a valid-looking 404 body for missing maxres.
  *     Returns the attachment ID on success, or a WP_Error.
  * ------------------------------------------------------------------------------------------------- */
-function xrv_sideload_thumbnail( $post_id, $id, $provider = 'youtube', $candidates = null ) {
+function xrvgal_sideload_thumbnail( $post_id, $id, $provider = 'youtube', $candidates = null ) {
 	if ( ! function_exists( 'media_handle_sideload' ) ) {
 		require_once ABSPATH . 'wp-admin/includes/media.php';
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		require_once ABSPATH . 'wp-admin/includes/image.php';
 	}
 
-	$last_error = new WP_Error( 'xrv_no_candidate', 'No thumbnail candidate was reachable.' );
+	$last_error = new WP_Error( 'xrvgal_no_candidate', 'No thumbnail candidate was reachable.' );
 
-	$list = ( null !== $candidates ) ? array_values( array_filter( (array) $candidates ) ) : xrv_thumb_candidates( $id, $provider );
+	$list = ( null !== $candidates ) ? array_values( array_filter( (array) $candidates ) ) : xrvgal_thumb_candidates( $id, $provider );
 	foreach ( $list as $src ) {
 		// Defense-in-depth: only ever fetch http(s) candidates. The non-YouTube thumbnail_url is returned
 		// by the provider's oEmbed, so this rejects any non-web scheme before a server-side fetch.
@@ -655,11 +798,11 @@ function xrv_sideload_thumbnail( $post_id, $id, $provider = 'youtube', $candidat
 /**
  * Optional synonym map: term slug => extra search aliases appended whenever a record carries that term,
  * so a search for a lay phrasing resolves to a video tagged with the formal term (and vice versa). Empty
- * by default; sites extend it via the `xrv_synonym_map` filter, e.g.
- *   add_filter( 'xrv_synonym_map', fn( $m ) => $m + array( 'webinars' => 'webinar online talk session' ) );
+ * by default; sites extend it via the `xrvgal_synonym_map` filter, e.g.
+ *   add_filter( 'xrvgal_synonym_map', fn( $m ) => $m + array( 'webinars' => 'webinar online talk session' ) );
  */
-function xrv_synonym_map() {
-	return (array) apply_filters( 'xrv_synonym_map', array() );
+function xrvgal_synonym_map() {
+	return (array) apply_filters( 'xrvgal_synonym_map', array() );
 }
 
 /**
@@ -670,13 +813,13 @@ function xrv_synonym_map() {
  * @param string $desc    The plain-language description.
  * @return string Lowercase, space-separated keyword index.
  */
-function xrv_build_search_index( $post_id, $term_map, $desc ) {
+function xrvgal_build_search_index( $post_id, $term_map, $desc ) {
 	$parts   = array();
 	$parts[] = get_the_title( $post_id );
 	$parts[] = (string) $desc;
-	$parts[] = (string) get_post_meta( $post_id, '_xrv_speakers', true ); // 2.13.0: names the description may not carry
+	$parts[] = (string) get_post_meta( $post_id, '_xrvgal_speakers', true ); // 2.13.0: names the description may not carry
 
-	$synonyms = xrv_synonym_map();
+	$synonyms = xrvgal_synonym_map();
 
 	foreach ( $term_map as $tax => $slugs ) {
 		foreach ( $slugs as $slug ) {
@@ -698,7 +841,7 @@ function xrv_build_search_index( $post_id, $term_map, $desc ) {
 }
 
 /** 2.13.0: normalise a speakers value to "Name, Name" (one line, no empties, no duplicates). */
-function xrv_clean_speakers( $v ) {
+function xrvgal_clean_speakers( $v ) {
 	$v     = is_scalar( $v ) ? sanitize_text_field( (string) $v ) : '';
 	$names = array_unique( array_filter( array_map( 'trim', preg_split( '/[,;\n]+/', $v ) ) ) );
 	return implode( ', ', $names );
@@ -709,7 +852,7 @@ function xrv_clean_speakers( $v ) {
  * ================================================================================================= */
 
 /** ISO 8601 duration (PT12M30S) -> clock string (12:30). Returns '' for an empty/unparseable value. */
-function xrv_iso_to_clock( $iso ) {
+function xrvgal_iso_to_clock( $iso ) {
 	$iso = trim( (string) $iso );
 	if ( $iso === '' || ! preg_match( '/^P/', $iso ) ) {
 		return '';
@@ -729,7 +872,7 @@ function xrv_iso_to_clock( $iso ) {
 }
 
 /** ISO 8601 duration -> total seconds (0 when missing/invalid). Used for the duration sort. */
-function xrv_iso_to_seconds( $iso ) {
+function xrvgal_iso_to_seconds( $iso ) {
 	$iso = trim( (string) $iso );
 	if ( $iso === '' || ! preg_match( '/^P/', $iso ) ) { return 0; }
 	try { $d = new DateInterval( $iso ); } catch ( Exception $e ) { return 0; }
@@ -737,7 +880,7 @@ function xrv_iso_to_seconds( $iso ) {
 }
 
 /** Format a Unix timestamp in the SITE timezone. wp_date() is WP 5.3+; date_i18n() covers the 5.0 floor. */
-function xrv_local_date( $format, $ts ) {
+function xrvgal_local_date( $format, $ts ) {
 	if ( function_exists( 'wp_date' ) ) { return (string) wp_date( $format, (int) $ts ); }
 	return (string) date_i18n( $format, (int) $ts + (int) round( (float) get_option( 'gmt_offset' ) * HOUR_IN_SECONDS ) );
 }
@@ -747,7 +890,7 @@ function xrv_local_date( $format, $ts ) {
  * YYYY-MM-DD is accepted only when checkdate() passes; a Unix timestamp or an ISO 8601 date-time WITH a
  * zone (what the YouTube API returns) is converted to the SITE-LOCAL day; anything else is rejected.
  */
-function xrv_normalize_ymd( $v ) {
+function xrvgal_normalize_ymd( $v ) {
 	if ( ! is_scalar( $v ) ) { return ''; }
 	$v = trim( (string) $v );
 	if ( '' === $v ) { return ''; }
@@ -761,15 +904,15 @@ function xrv_normalize_ymd( $v ) {
 		$t  = strtotime( $v );
 		$ts = ( false === $t ) ? null : $t;
 	}
-	return ( null === $ts ) ? '' : xrv_local_date( 'Y-m-d', $ts );
+	return ( null === $ts ) ? '' : xrvgal_local_date( 'Y-m-d', $ts );
 }
 
 /**
  * 2.11.0: the ONE resolved day for a video, shared by the card date, data-when, the newest/oldest sort
- * key and both JSON-LD emitters: the normalised _xrv_upload_date, else the post's own (local) date.
+ * key and both JSON-LD emitters: the normalised _xrvgal_upload_date, else the post's own (local) date.
  */
-function xrv_video_ymd( $id ) {
-	$ymd = xrv_normalize_ymd( get_post_meta( $id, '_xrv_upload_date', true ) );
+function xrvgal_video_ymd( $id ) {
+	$ymd = xrvgal_normalize_ymd( get_post_meta( $id, '_xrvgal_upload_date', true ) );
 	if ( '' === $ymd ) {
 		$p   = get_post( $id );
 		$ymd = ( $p && '0000-00-00 00:00:00' !== $p->post_date ) ? (string) mysql2date( 'Y-m-d', $p->post_date, false ) : '';
@@ -783,7 +926,7 @@ function xrv_video_ymd( $id ) {
  * while sanitizing, then restore it. Used for every multi-line text field (description, transcript,
  * chapters) on the editor, importer, sync and WP-CLI paths.
  */
-function xrv_sanitize_multiline( $v ) {
+function xrvgal_sanitize_multiline( $v ) {
 	if ( ! is_scalar( $v ) ) { return ''; }
 	$shield = "\xEE\x80\x80"; // U+E000
 	return str_replace( $shield, '%', sanitize_textarea_field( str_replace( '%', $shield, (string) $v ) ) );
@@ -794,16 +937,16 @@ function xrv_sanitize_multiline( $v ) {
  * video, not the site default poster, not an ad-hoc embed poster, and not the poster, mobile poster or
  * featured image of any other post. Every force-delete of a poster goes through this check.
  */
-function xrv_attachment_is_exclusive( $att_id, $post_id ) {
+function xrvgal_attachment_is_exclusive( $att_id, $post_id ) {
 	$att_id  = (int) $att_id;
 	$post_id = (int) $post_id;
 	if ( ! $att_id || 'attachment' !== get_post_type( $att_id ) ) { return false; }
 	if ( (int) wp_get_post_parent_id( $att_id ) !== $post_id ) { return false; }
-	if ( $att_id === (int) xrv_get_settings()['default_thumb_id'] ) { return false; }
-	if ( in_array( $att_id, array_map( 'intval', (array) get_option( 'xrv_adhoc_thumbs', array() ) ), true ) ) { return false; }
+	if ( $att_id === (int) xrvgal_get_settings()['default_thumb_id'] ) { return false; }
+	if ( in_array( $att_id, array_map( 'intval', (array) get_option( 'xrvgal_adhoc_thumbs', array() ) ), true ) ) { return false; }
 	global $wpdb;
 	$others = (int) $wpdb->get_var( $wpdb->prepare(
-		"SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key IN ('_thumbnail_id','_xrv_local_thumb_id','_xrv_mobile_thumb_id') AND meta_value = %s AND post_id <> %d",
+		"SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key IN ('_thumbnail_id','_xrvgal_local_thumb_id','_xrvgal_mobile_thumb_id') AND meta_value = %s AND post_id <> %d",
 		(string) $att_id,
 		$post_id
 	) );
@@ -812,17 +955,17 @@ function xrv_attachment_is_exclusive( $att_id, $post_id ) {
 
 /**
  * Resolve the attachment ID used as a card's poster, in priority order:
- *   1. the per-video poster (a custom upload OR the auto-sideloaded YouTube thumbnail) — `_xrv_local_thumb_id`
+ *   1. the per-video poster (a custom upload OR the auto-sideloaded YouTube thumbnail) — `_xrvgal_local_thumb_id`
  *   2. the post's featured image, if one was set separately
  *   3. the site-wide default poster set in Settings
  * Returns 0 when none resolves (the card then shows the CSS placeholder).
  *
  * @param int      $post_id  The xroad_video post ID.
- * @param int|null $thumb_id Pre-fetched _xrv_local_thumb_id (pass it to avoid a repeat lookup), or null.
+ * @param int|null $thumb_id Pre-fetched _xrvgal_local_thumb_id (pass it to avoid a repeat lookup), or null.
  * @return int Attachment ID (0 if none).
  */
-function xrv_effective_thumb_id( $post_id, $thumb_id = null ) {
-	$thumb_id = ( null === $thumb_id ) ? (int) get_post_meta( $post_id, '_xrv_local_thumb_id', true ) : (int) $thumb_id;
+function xrvgal_effective_thumb_id( $post_id, $thumb_id = null ) {
+	$thumb_id = ( null === $thumb_id ) ? (int) get_post_meta( $post_id, '_xrvgal_local_thumb_id', true ) : (int) $thumb_id;
 	if ( $thumb_id ) {
 		return $thumb_id;
 	}
@@ -830,13 +973,13 @@ function xrv_effective_thumb_id( $post_id, $thumb_id = null ) {
 	if ( $featured ) {
 		return $featured;
 	}
-	$s = xrv_get_settings();
+	$s = xrvgal_get_settings();
 	return (int) $s['default_thumb_id'];
 }
 
-/** The local poster URL for a card, following the xrv_effective_thumb_id() priority chain. */
-function xrv_local_poster_url( $post_id, $thumb_id ) {
-	$id = xrv_effective_thumb_id( $post_id, $thumb_id );
+/** The local poster URL for a card, following the xrvgal_effective_thumb_id() priority chain. */
+function xrvgal_local_poster_url( $post_id, $thumb_id ) {
+	$id = xrvgal_effective_thumb_id( $post_id, $thumb_id );
 	if ( $id ) {
 		$url = wp_get_attachment_image_url( $id, 'large' );
 		if ( $url ) {
@@ -854,7 +997,7 @@ function xrv_local_poster_url( $post_id, $thumb_id ) {
  * @param int $thumb_id The poster attachment ID (0 when none).
  * @return array{srcset:string,sizes:string}
  */
-function xrv_poster_srcset( $thumb_id ) {
+function xrvgal_poster_srcset( $thumb_id ) {
 	$id = (int) $thumb_id;
 	if ( ! $id ) {
 		return array( 'srcset' => '', 'sizes' => '' );
@@ -865,17 +1008,17 @@ function xrv_poster_srcset( $thumb_id ) {
 	}
 	// Cards render ~full-width on phones and ~480px on larger screens; this lets the browser pick the
 	// smallest sufficient candidate. Filterable for themes with a materially different grid width.
-	$sizes = apply_filters( 'xrv_poster_sizes', '(max-width: 782px) 100vw, 480px', $id );
+	$sizes = apply_filters( 'xrvgal_poster_sizes', '(max-width: 782px) 100vw, 480px', $id );
 	return array( 'srcset' => $srcset, 'sizes' => (string) $sizes );
 }
 
 /**
- * The optional separate mobile poster URL (a manual portrait/square upload, _xrv_mobile_thumb_id). Empty
+ * The optional separate mobile poster URL (a manual portrait/square upload, _xrvgal_mobile_thumb_id). Empty
  * when none is set, in which case the card simply serves a smaller rendition of the primary poster via the
  * normal <img> srcset. Always a local /uploads/ URL, so the click-to-load facade stays zero-third-party.
  */
-function xrv_mobile_poster_url( $post_id ) {
-	$mid = (int) get_post_meta( $post_id, '_xrv_mobile_thumb_id', true );
+function xrvgal_mobile_poster_url( $post_id ) {
+	$mid = (int) get_post_meta( $post_id, '_xrvgal_mobile_thumb_id', true );
 	if ( $mid ) {
 		$url = wp_get_attachment_image_url( $mid, 'large' );
 		if ( $url ) { return $url; }
@@ -892,22 +1035,22 @@ function xrv_mobile_poster_url( $post_id ) {
  *    here references Divi. Shortcode attributes pre-filter the query and set the column width.
  * ================================================================================================= */
 
-/* A YouTube Short = a vertical (9:16) video at /shorts/{id}. Flagged on save (_xrv_short); we also sniff
+/* A YouTube Short = a vertical (9:16) video at /shorts/{id}. Flagged on save (_xrvgal_short); we also sniff
  * the stored source URL so shorts added before this feature still render vertically. */
-function xrv_is_short( $post_id, $source_url = '' ) {
-	if ( '1' === (string) get_post_meta( $post_id, '_xrv_short', true ) ) { return true; }
-	if ( '' === $source_url ) { $source_url = (string) get_post_meta( $post_id, '_xrv_source_url', true ); }
+function xrvgal_is_short( $post_id, $source_url = '' ) {
+	if ( '1' === (string) get_post_meta( $post_id, '_xrvgal_short', true ) ) { return true; }
+	if ( '' === $source_url ) { $source_url = (string) get_post_meta( $post_id, '_xrvgal_source_url', true ); }
 	return false !== strpos( $source_url, '/shorts/' );
 }
 
-/* 2.9.0: resolve a saved Collection (by slug or numeric ID) into base atts for xrv_render. A collection is a
+/* 2.9.0: resolve a saved Collection (by slug or numeric ID) into base atts for xrvgal_render. A collection is a
  * hand-picked, ordered set of videos plus a layout (and, since 2.11.0, an order); the ordered ids become an
  * `ids` list. 2.11.0: only a PUBLISHED collection resolves. Unknown, trashed, draft or deleted returns null
- * (xrv_render then prints nothing publicly, never the whole library); a numeric value must be a positive ID
+ * (xrvgal_render then prints nothing publicly, never the whole library); a numeric value must be a positive ID
  * (collection="0" used to reach get_post( 0 ), i.e. the current global post); an EMPTY collection comes back
  * with 'empty' => true and renders "No videos found." without a query (the old '-1' sentinel was absint()ed
  * by WP_Query into post ID 1). */
-function xrv_collection_atts( $slug ) {
+function xrvgal_collection_atts( $slug ) {
 	$slug = trim( (string) $slug );
 	if ( '' === $slug ) {
 		return null;
@@ -916,15 +1059,15 @@ function xrv_collection_atts( $slug ) {
 		$pid  = absint( $slug );
 		$post = $pid ? get_post( $pid ) : null;
 	} else {
-		$post = get_page_by_path( sanitize_title( $slug ), OBJECT, 'xrv_collection' );
+		$post = get_page_by_path( sanitize_title( $slug ), OBJECT, 'xrvgal_collection' );
 	}
-	if ( ! $post || 'xrv_collection' !== $post->post_type || 'publish' !== $post->post_status ) {
+	if ( ! $post || 'xrvgal_collection' !== $post->post_type || 'publish' !== $post->post_status ) {
 		return null;
 	}
-	$ids  = array_filter( array_map( 'absint', preg_split( '/[\s,]+/', (string) get_post_meta( $post->ID, '_xrvc_video_ids', true ) ) ) );
+	$ids  = array_filter( array_map( 'absint', preg_split( '/[\s,]+/', (string) get_post_meta( $post->ID, '_xrvgal_c_video_ids', true ) ) ) );
 	$atts = array(
-		'layout'  => (string) get_post_meta( $post->ID, '_xrvc_layout', true ),
-		'orderby' => (string) get_post_meta( $post->ID, '_xrvc_orderby', true ),
+		'layout'  => (string) get_post_meta( $post->ID, '_xrvgal_c_layout', true ),
+		'orderby' => (string) get_post_meta( $post->ID, '_xrvgal_c_orderby', true ),
 		'ids'     => implode( ',', $ids ),
 	);
 	// Drop an empty layout / order so they inherit the site default.
@@ -934,7 +1077,7 @@ function xrv_collection_atts( $slug ) {
 }
 
 /* 2.11.0: an editor-only explanation (never shown to visitors) for a placement that renders nothing. */
-function xrv_editor_notice( $html ) {
+function xrvgal_editor_notice( $html ) {
 	return current_user_can( 'edit_posts' )
 		? '<span class="xrv-editor-notice" style="display:inline-block;padding:8px 12px;border:1px dashed #f3d199;background:#fff8ef;border-radius:6px;font-size:13px;color:#7a4f00">' . $html . '</span>'
 		: '';
@@ -945,34 +1088,34 @@ function xrv_editor_notice( $html ) {
  * matters: do_shortcode() ends with unescape_invalid_shortcodes(), which turns &#91; back into a bare [, which
  * a second pass would then execute (a page builder module running do_shortcode, or the block path, which
  * renders in do_blocks at the_content priority 9, BEFORE do_shortcode at 11). */
-function xrv_brackets( $s ) {
+function xrvgal_brackets( $s ) {
 	return str_replace( array( '[', ']' ), array( '&#091;', '&#093;' ), (string) $s ); // esc_*() keeps these entities as they are
 }
-function xrv_esc_html( $s ) {
-	return esc_html( xrv_brackets( $s ) );
+function xrvgal_esc_html( $s ) {
+	return esc_html( xrvgal_brackets( $s ) );
 }
-function xrv_esc_attr( $s ) {
-	return esc_attr( xrv_brackets( $s ) );
+function xrvgal_esc_attr( $s ) {
+	return esc_attr( xrvgal_brackets( $s ) );
 }
 
 /* 2.11.0: a shortcode / block switch, parsed with the existing list: '0', 'false', 'no', 'off' are off. */
-function xrv_att_on( $v ) {
+function xrvgal_att_on( $v ) {
 	if ( is_bool( $v ) ) { return $v; }
 	if ( ! is_scalar( $v ) ) { return false; }
 	return ! in_array( strtolower( trim( (string) $v ) ), array( '0', 'false', 'no', 'off' ), true );
 }
-function xrv_att_enum( $v, $allowed, $default ) {
+function xrvgal_att_enum( $v, $allowed, $default ) {
 	$v = is_scalar( $v ) ? strtolower( trim( (string) $v ) ) : '';
 	return in_array( $v, $allowed, true ) ? $v : $default;
 }
 
 /**
  * 2.11.0: every per-gallery display option, normalised ONCE from a merged settings + attributes array (the
- * shortcode_atts() result, or xrv_get_settings() for a watch page or embed). The card, the carousel and the
+ * shortcode_atts() result, or xrvgal_get_settings() for a watch page or embed). The card, the carousel and the
  * root read only this array, so a gallery, a watch page and an [xroad-video] embed behave alike.
  */
-function xrv_display_opts( $a ) {
-	$d = xrv_settings_defaults();
+function xrvgal_display_opts( $a ) {
+	$d = xrvgal_settings_defaults();
 	$a = is_array( $a ) ? $a : array();
 	$g = function( $k ) use ( $a, $d ) {
 		return array_key_exists( $k, $a ) ? $a[ $k ] : ( isset( $d[ $k ] ) ? $d[ $k ] : '' );
@@ -980,31 +1123,31 @@ function xrv_display_opts( $a ) {
 	$privacy = is_scalar( $g( 'privacy_url' ) ) ? trim( (string) $g( 'privacy_url' ) ) : '';
 	$cta_url   = is_scalar( $g( 'cta_url' ) ) ? esc_url_raw( trim( (string) $g( 'cta_url' ) ) ) : '';
 	$cta_label = is_scalar( $g( 'cta_label' ) ) ? trim( (string) $g( 'cta_label' ) ) : '';
-	$cta_when  = xrv_att_enum( $g( 'cta_when' ), array( 'off', 'below', 'end', 'both' ), 'off' );
+	$cta_when  = xrvgal_att_enum( $g( 'cta_when' ), array( 'off', 'below', 'end', 'both' ), 'off' );
 	return array(
-		'playback'        => xrv_att_enum( $g( 'playback' ), array( 'inline', 'lightbox', 'lightbox-desktop', 'lightbox-mobile' ), 'lightbox' ),
-		'lb_details'      => xrv_att_on( $g( 'lightbox_details' ) ),
-		'lb_desc'         => xrv_att_enum( $g( 'lightbox_desc' ), array( 'collapsed', 'full' ), 'collapsed' ),
-		'lb_page_link'    => xrv_att_on( $g( 'lightbox_page_link' ) ),
-		'consent'         => xrv_att_enum( $g( 'consent_notice' ), array( 'off', 'strict', 'geo', 'cmp' ), 'off' ),
-		'consent_cats'    => xrv_consent_cats( $g( 'consent_categories' ) ),
+		'playback'        => xrvgal_att_enum( $g( 'playback' ), array( 'inline', 'lightbox', 'lightbox-desktop', 'lightbox-mobile' ), 'lightbox' ),
+		'lb_details'      => xrvgal_att_on( $g( 'lightbox_details' ) ),
+		'lb_desc'         => xrvgal_att_enum( $g( 'lightbox_desc' ), array( 'collapsed', 'full' ), 'collapsed' ),
+		'lb_page_link'    => xrvgal_att_on( $g( 'lightbox_page_link' ) ),
+		'consent'         => xrvgal_att_enum( $g( 'consent_notice' ), array( 'off', 'strict', 'geo', 'cmp' ), 'off' ),
+		'consent_cats'    => xrvgal_consent_cats( $g( 'consent_categories' ) ),
 		'consent_text'    => (string) $g( 'consent_text' ),
 		'consent_btn'     => (string) $g( 'consent_button' ),
 		'consent_decline' => (string) $g( 'consent_decline' ),
 		'privacy_url'     => '' !== $privacy ? esc_url_raw( $privacy ) : esc_url_raw( (string) get_privacy_policy_url() ),
-		'card_meta'       => xrv_att_enum( $g( 'card_meta' ), array( 'full', 'compact', 'title' ), 'full' ),
-		'hover'           => xrv_att_enum( $g( 'hover_style' ), array( 'zoom', 'dim', 'none' ), 'zoom' ),
-		'align'           => xrv_att_enum( $g( 'card_align' ), array( 'auto', 'left', 'center' ), 'auto' ),
-		'card_date'       => xrv_att_on( $g( 'card_date' ) ),
-		'title_play'      => xrv_att_on( $g( 'title_play' ) ),
-		'watch_button'    => xrv_att_on( $g( 'watch_button' ) ),
+		'card_meta'       => xrvgal_att_enum( $g( 'card_meta' ), array( 'full', 'compact', 'title' ), 'full' ),
+		'hover'           => xrvgal_att_enum( $g( 'hover_style' ), array( 'zoom', 'dim', 'none' ), 'zoom' ),
+		'align'           => xrvgal_att_enum( $g( 'card_align' ), array( 'auto', 'left', 'center' ), 'auto' ),
+		'card_date'       => xrvgal_att_on( $g( 'card_date' ) ),
+		'title_play'      => xrvgal_att_on( $g( 'title_play' ) ),
+		'watch_button'    => xrvgal_att_on( $g( 'watch_button' ) ),
 		'desc_chars'      => max( 0, (int) $g( 'desc_chars' ) ),
-		'show_duration'   => xrv_att_on( $g( 'show_duration' ) ),
-		'subscribe_icon'  => xrv_att_enum( $g( 'subscribe_icon' ), array( 'brand', 'mono' ), 'brand' ),
-		'thumb_link'      => xrv_att_enum( $g( 'thumb_link' ), array( 'none', 'watch' ), 'none' ),
-		'orderby'         => xrv_att_enum( $g( 'orderby' ), array( 'curated', 'newest', 'oldest', 'title' ), 'curated' ),
-		'preconnect'      => xrv_att_on( $g( 'preconnect' ) ),
-		'track_progress'  => xrv_att_on( $g( 'track_progress' ) ),
+		'show_duration'   => xrvgal_att_on( $g( 'show_duration' ) ),
+		'subscribe_icon'  => xrvgal_att_enum( $g( 'subscribe_icon' ), array( 'brand', 'mono' ), 'brand' ),
+		'thumb_link'      => xrvgal_att_enum( $g( 'thumb_link' ), array( 'none', 'watch' ), 'none' ),
+		'orderby'         => xrvgal_att_enum( $g( 'orderby' ), array( 'curated', 'newest', 'oldest', 'title' ), 'curated' ),
+		'preconnect'      => xrvgal_att_on( $g( 'preconnect' ) ),
+		'track_progress'  => xrvgal_att_on( $g( 'track_progress' ) ),
 		'cta_when'        => ( '' !== $cta_url && '' !== $cta_label ) ? $cta_when : 'off', // needs both the words and the link
 		'cta_label'       => $cta_label,
 		'cta_url'         => $cta_url,
@@ -1017,7 +1160,7 @@ function xrv_display_opts( $a ) {
  * watch page / [xroad-video id] and [xroad-video url]). In 2.10.0 the single roots carried only
  * data-playback, so a watch page or embed ignored geo / strict consent and always warmed up on hover.
  */
-function xrv_root_attrs( $o, $classes = array(), $data = array() ) {
+function xrvgal_root_attrs( $o, $classes = array(), $data = array() ) {
 	$cls = array_merge( array( 'xrv' ), (array) $classes, array( 'xrv--hover-' . $o['hover'], 'xrv--align-' . $o['align'] ) );
 	if ( ! $o['show_duration'] ) { $cls[] = 'xrv--nodur'; }
 	if ( ! empty( $o['watch_button'] ) ) { $cls[] = 'xrv--watchbtn'; }
@@ -1050,12 +1193,12 @@ function xrv_root_attrs( $o, $classes = array(), $data = array() ) {
 		$attrs['data-i18n-again'] = __( 'Watch again', 'xrv-video-gallery' );
 	}
 	if ( 'geo' === $o['consent'] || 'cmp' === $o['consent'] ) { // cmp uses the region answer only when no banner is found
-		$attrs['data-region-url'] = rest_url( 'xrv/v1/region' );
+		$attrs['data-region-url'] = rest_url( 'xrvgal/v1/region' );
 	}
 	$out = ' class="' . esc_attr( implode( ' ', $cls ) ) . '"';
 	foreach ( $attrs as $k => $v ) {
 		$v    = (string) $v;
-		$out .= ' ' . $k . '="' . ( in_array( $k, array( 'data-privacy', 'data-region-url', 'data-cta-url' ), true ) ? esc_url( $v ) : xrv_esc_attr( $v ) ) . '"';
+		$out .= ' ' . $k . '="' . ( in_array( $k, array( 'data-privacy', 'data-region-url', 'data-cta-url' ), true ) ? esc_url( $v ) : xrvgal_esc_attr( $v ) ) . '"';
 	}
 	return $out;
 }
@@ -1063,11 +1206,11 @@ function xrv_root_attrs( $o, $classes = array(), $data = array() ) {
 /**
  * 2.11.0: order a query's posts for orderby newest | oldest | title, in PHP and BEFORE the records loop, so
  * the facet counts and `limit` see the same set the visitor sees. Newest = the resolved upload day
- * (xrv_video_ymd), then the exact publish time (_xrv_published_at, else the post's GMT date), then post ID.
+ * (xrvgal_video_ymd), then the exact publish time (_xrvgal_published_at, else the post's GMT date), then post ID.
  * Title = the plain title (tags stripped, entities decoded, accents folded), then post ID. Every key ends in
  * the post ID, so the order is total and identical on every page load.
  */
-function xrv_sort_posts( $posts, $orderby ) {
+function xrvgal_sort_posts( $posts, $orderby ) {
 	if ( ! in_array( $orderby, array( 'newest', 'oldest', 'title' ), true ) ) {
 		return $posts;
 	}
@@ -1078,12 +1221,12 @@ function xrv_sort_posts( $posts, $orderby ) {
 			$k[ $p->ID ] = function_exists( 'mb_strtolower' ) ? mb_strtolower( $t, 'UTF-8' ) : strtolower( $t );
 			continue;
 		}
-		$pub = strtotime( (string) get_post_meta( $p->ID, '_xrv_published_at', true ) );
+		$pub = strtotime( (string) get_post_meta( $p->ID, '_xrvgal_published_at', true ) );
 		if ( false === $pub ) {
 			$gmt = (string) $p->post_date_gmt;
 			$pub = ( '' !== $gmt && '0000-00-00 00:00:00' !== $gmt ) ? strtotime( $gmt . ' UTC' ) : strtotime( (string) $p->post_date );
 		}
-		$k[ $p->ID ] = array( xrv_video_ymd( $p->ID ), (int) $pub );
+		$k[ $p->ID ] = array( xrvgal_video_ymd( $p->ID ), (int) $pub );
 	}
 	usort( $posts, function( $a, $b ) use ( $k, $orderby ) {
 		if ( 'title' === $orderby ) {
@@ -1103,7 +1246,7 @@ function xrv_sort_posts( $posts, $orderby ) {
  * safe; every preg_* call is NULL-guarded (it returns NULL on invalid UTF-8). The full text stays in
  * data-desc for the lightbox; only the visible card paragraph is trimmed.
  */
-function xrv_trim_desc( $text, $max ) {
+function xrvgal_trim_desc( $text, $max ) {
 	$text = (string) $text;
 	$max  = (int) $max;
 	if ( $max < 1 ) {
@@ -1131,9 +1274,9 @@ function xrv_trim_desc( $text, $max ) {
 }
 
 /* 2.11.0 (card_date): the visible card date, <time datetime="Y-m-d">, formatted in the site timezone with
- * the xrv_card_date_format filter (default 'F j, Y'). wp_date() is WP 5.3+; date_i18n() covers 5.0. */
-function xrv_card_date_html( $ymd ) {
-	$fmt   = (string) apply_filters( 'xrv_card_date_format', 'F j, Y' );
+ * the xrvgal_card_date_format filter (default 'F j, Y'). wp_date() is WP 5.3+; date_i18n() covers 5.0. */
+function xrvgal_card_date_html( $ymd ) {
+	$fmt   = (string) apply_filters( 'xrvgal_card_date_format', 'F j, Y' );
 	$label = '';
 	if ( function_exists( 'wp_date' ) && function_exists( 'wp_timezone' ) ) {
 		$dt = date_create( $ymd . ' 12:00:00', wp_timezone() );
@@ -1142,13 +1285,13 @@ function xrv_card_date_html( $ymd ) {
 		$ts = strtotime( $ymd . ' 12:00:00' );
 		if ( $ts ) { $label = (string) date_i18n( $fmt, $ts ); }
 	}
-	return '' === $label ? '' : '<time class="xrv-date" datetime="' . esc_attr( $ymd ) . '">' . xrv_esc_html( $label ) . '</time>';
+	return '' === $label ? '' : '<time class="xrv-date" datetime="' . esc_attr( $ymd ) . '">' . xrvgal_esc_html( $label ) . '</time>';
 }
 
 /* 2.11.0 (watch_desc = rich): the description with its line breaks kept and web addresses made clickable.
  * Only <a href> and <br> survive wp_kses; links to other sites get rel="nofollow noopener" (internal links
  * get none). wp_is_internal_link() is WP 6.2+, so older sites compare the host with home_url(). */
-function xrv_rich_desc_html( $text ) {
+function xrvgal_rich_desc_html( $text ) {
 	// Escape < > & only: an escaped quote (&quot;) would be swallowed into a URL that ends right before it.
 	// Quotes are harmless in element text, and wp_kses below re-checks everything.
 	$html = make_clickable( htmlspecialchars( (string) $text, ENT_NOQUOTES, 'UTF-8' ) );
@@ -1163,12 +1306,12 @@ function xrv_rich_desc_html( $text ) {
 		return '<a href="' . $m[1] . '"' . ( $internal ? '' : ' rel="nofollow noopener"' ) . '>';
 	}, $html );
 	if ( null === $html ) {
-		return xrv_esc_html( $text );
+		return xrvgal_esc_html( $text );
 	}
 	return str_replace( array( '[', ']' ), array( '&#091;', '&#093;' ), $html );
 }
 
-function xrv_render( $atts = array() ) {
+function xrvgal_render( $atts = array() ) {
 
 	// Drop empty attrs so a blank shortcode value OR an unset/"site default" block control falls through to
 	// the site defaults below (instead of overriding them with an empty string).
@@ -1182,16 +1325,16 @@ function xrv_render( $atts = array() ) {
 	// 2.9.0: a `collection` resolves a saved Collection's config into the base atts; any attribute passed
 	// explicitly on the shortcode/block still overrides the collection. A hand-picked collection arrives here
 	// as an ordered `ids` list. 2.11.0: an unknown / trashed / draft / deleted collection (or collection="0")
-	// renders NOTHING publicly, never the whole library, and returns BEFORE xrv_head_assets_once() so a later
+	// renders NOTHING publicly, never the whole library, and returns BEFORE xrvgal_head_assets_once() so a later
 	// gallery on the same page still prints the shared assets.
 	$collection_empty = false;
 	if ( isset( $atts['collection'] ) ) {
 		$cslug = (string) $atts['collection'];
-		$cfg   = xrv_collection_atts( $cslug );
+		$cfg   = xrvgal_collection_atts( $cslug );
 		unset( $atts['collection'] );
 		if ( null === $cfg ) {
 			/* translators: %s: the collection slug used on the shortcode or block. */
-			return xrv_editor_notice( sprintf( esc_html__( 'XRV: there is no published collection "%s". Check the slug under XRV Video > Collections. Visitors see nothing here.', 'xrv-video-gallery' ), xrv_esc_html( $cslug ) ) );
+			return xrvgal_editor_notice( sprintf( esc_html__( 'XRV: there is no published collection "%s". Check the slug under XRV Video > Collections. Visitors see nothing here.', 'xrv-video-gallery' ), xrvgal_esc_html( $cslug ) ) );
 		}
 		$collection_empty = ! empty( $cfg['empty'] ) && ! isset( $atts['ids'] );
 		unset( $cfg['empty'] );
@@ -1201,11 +1344,11 @@ function xrv_render( $atts = array() ) {
 		return '<p>No videos found.</p>'; // a real collection with nothing in it yet
 	}
 
-	$s = xrv_get_settings(); // site-wide defaults (Videos -> Settings); explicit shortcode/block attrs override these
+	$s = xrvgal_get_settings(); // site-wide defaults (Videos -> Settings); explicit shortcode/block attrs override these
 	$atts = shortcode_atts( array(
-		'series'   => '',   // comma-separated xrv_series slugs to pre-filter
-		'audience' => '',   // comma-separated xrv_audience slugs
-		'topic'    => '',   // comma-separated xrv_topic slugs
+		'series'   => '',   // comma-separated xrvgal_series slugs to pre-filter
+		'audience' => '',   // comma-separated xrvgal_audience slugs
+		'topic'    => '',   // comma-separated xrvgal_topic slugs
 		'limit'    => -1,   // max videos (default: all)
 		'columns'  => '',   // fixed column count; blank = responsive (masonry for grid, 3 for library/carousel)
 		'playback' => $s['playback'], // lightbox (all) | lightbox-desktop | lightbox-mobile | inline — the modal can be scoped to a device class (see below)
@@ -1228,7 +1371,7 @@ function xrv_render( $atts = array() ) {
 		'privacy_url'     => $s['privacy_url'],      // privacy policy link in the notice; defaults to the WP privacy page
 		'shorts'   => $s['shorts_default'],          // all | only | hide — YouTube Shorts (vertical 9:16) handling for this gallery
 		'ids'      => '',                            // 2.9.0: explicit ordered post-id list (hand-picked collection); when set, it is the exact set + order
-		// 2.11.0 display options; each defaults to its site setting (see xrv_display_opts).
+		// 2.11.0 display options; each defaults to its site setting (see xrvgal_display_opts).
 		'orderby'            => $s['orderby'],            // curated | newest | oldest | title
 		'hover_style'        => $s['hover_style'],        // zoom | dim | none
 		'card_align'         => $s['card_align'],         // auto | left | center
@@ -1253,7 +1396,7 @@ function xrv_render( $atts = array() ) {
 	// Playback: 'lightbox' (pop-out modal on every device) | 'inline' (plays in the card) | device-scoped
 	// 'lightbox-desktop' / 'lightbox-mobile' (modal on that device class, inline on the other). The desktop /
 	// mobile split is decided CLIENT-SIDE at click time (viewport width), so the page stays fully cacheable.
-	$o = xrv_display_opts( $atts );
+	$o = xrvgal_display_opts( $atts );
 
 	$layout    = in_array( $atts['layout'], array( 'grid', 'carousel', 'library' ), true ) ? $atts['layout'] : 'grid';
 	$controls  = ! in_array( strtolower( (string) $atts['controls'] ), array( 'false', '0', 'no', 'off' ), true );
@@ -1265,7 +1408,7 @@ function xrv_render( $atts = array() ) {
 	$limit     = (int) $atts['limit'];
 
 	$tax_query = array();
-	foreach ( array( 'xrv_series' => 'series', 'xrv_audience' => 'audience', 'xrv_topic' => 'topic' ) as $tax => $key ) {
+	foreach ( array( 'xrvgal_series' => 'series', 'xrvgal_audience' => 'audience', 'xrvgal_topic' => 'topic' ) as $tax => $key ) {
 		$slugs = array_filter( array_map( 'trim', explode( ',', (string) $atts[ $key ] ) ) );
 		if ( $slugs ) {
 			$tax_query[] = array( 'taxonomy' => $tax, 'field' => 'slug', 'terms' => $slugs );
@@ -1287,8 +1430,8 @@ function xrv_render( $atts = array() ) {
 
 	// Shorts filter: only = just verticals; hide = exclude them; all = mix (default).
 	$shorts = in_array( $atts['shorts'], array( 'all', 'only', 'hide' ), true ) ? $atts['shorts'] : $s['shorts_default'];
-	if ( 'only' === $shorts )     { $query_args['meta_query'] = array( array( 'key' => '_xrv_short', 'compare' => 'EXISTS' ) ); }
-	elseif ( 'hide' === $shorts ) { $query_args['meta_query'] = array( array( 'key' => '_xrv_short', 'compare' => 'NOT EXISTS' ) ); }
+	if ( 'only' === $shorts )     { $query_args['meta_query'] = array( array( 'key' => '_xrvgal_short', 'compare' => 'EXISTS' ) ); }
+	elseif ( 'hide' === $shorts ) { $query_args['meta_query'] = array( array( 'key' => '_xrvgal_short', 'compare' => 'NOT EXISTS' ) ); }
 
 	// 2.9.0: an explicit ordered id list (a hand-picked collection, or `[xroad-videos ids="12,7,30"]`) is the
 	// exact set AND its curated order. It takes precedence over taxonomy and Shorts filtering.
@@ -1313,7 +1456,7 @@ function xrv_render( $atts = array() ) {
 	foreach ( $posts as $i => $p ) {
 		$cpos[ $p->ID ] = $i;
 	}
-	$posts = xrv_sort_posts( $posts, $o['orderby'] );
+	$posts = xrvgal_sort_posts( $posts, $o['orderby'] );
 	if ( $limit > 0 && ! $ids ) {
 		$posts = array_slice( $posts, 0, $limit );
 	}
@@ -1321,13 +1464,13 @@ function xrv_render( $atts = array() ) {
 	// First pass: normalise a record per post so we can both count facets and render.
 	$records = array();
 	$facet   = array( 'series' => array(), 'audience' => array(), 'topic' => array() );
-	$tax_for = array( 'series' => 'xrv_series', 'audience' => 'xrv_audience', 'topic' => 'xrv_topic' );
+	$tax_for = array( 'series' => 'xrvgal_series', 'audience' => 'xrvgal_audience', 'topic' => 'xrvgal_topic' );
 
 	foreach ( $posts as $p ) {
 		$id = $p->ID;
 
 		// ponytail: a video with no platform ID can't play and would render a dead card; keep it out of the grid.
-		$vid = (string) get_post_meta( $id, '_xrv_video_id', true );
+		$vid = (string) get_post_meta( $id, '_xrvgal_video_id', true );
 		if ( '' === $vid ) { continue; }
 
 		// Pull slugs for each filterable taxonomy once; tally facet counts from the live result set.
@@ -1346,43 +1489,43 @@ function xrv_render( $atts = array() ) {
 				$facet[ $group ][ $slug ] = ( $facet[ $group ][ $slug ] ?? 0 ) + 1;
 			}
 		}
-		$provider  = (string) get_post_meta( $id, '_xrv_provider', true );
+		$provider  = (string) get_post_meta( $id, '_xrvgal_provider', true );
 		$provider  = $provider !== '' ? $provider : 'youtube';
-		$desc      = (string) get_post_meta( $id, '_xrv_description', true );
+		$desc      = (string) get_post_meta( $id, '_xrvgal_description', true );
 		// Title link target: a legacy custom URL wins; else the video's own watch page when on; else none.
-		$custom_url = (string) get_post_meta( $id, '_xrv_dedicated_url', true );
-		$watch_on   = '0' !== (string) get_post_meta( $id, '_xrv_watch_page', true ); // default on
+		$custom_url = (string) get_post_meta( $id, '_xrvgal_dedicated_url', true );
+		$watch_on   = '0' !== (string) get_post_meta( $id, '_xrvgal_watch_page', true ); // default on
 		$watch_url  = $watch_on ? (string) get_permalink( $id ) : '';
 		$dedicated  = '' !== $custom_url ? $custom_url : $watch_url;
-		$dur_iso   = (string) get_post_meta( $id, '_xrv_duration_iso', true );
-		$ymd       = xrv_video_ymd( $id ); // 2.11.0: the one resolved day (normalised upload date, else the post date)
-		$thumb_id  = (int) get_post_meta( $id, '_xrv_local_thumb_id', true );
-		$poster_ss = xrv_poster_srcset( xrv_effective_thumb_id( $id, $thumb_id ) );
+		$dur_iso   = (string) get_post_meta( $id, '_xrvgal_duration_iso', true );
+		$ymd       = xrvgal_video_ymd( $id ); // 2.11.0: the one resolved day (normalised upload date, else the post date)
+		$thumb_id  = (int) get_post_meta( $id, '_xrvgal_local_thumb_id', true );
+		$poster_ss = xrvgal_poster_srcset( xrvgal_effective_thumb_id( $id, $thumb_id ) );
 
 		$records[] = array(
 			'id'         => $id,
 			'title'      => get_the_title( $id ),
 			'provider'   => $provider,
 			'vid'        => $vid,
-			'hash'       => (string) get_post_meta( $id, '_xrv_video_hash', true ),
-			'source_url' => (string) get_post_meta( $id, '_xrv_source_url', true ),
+			'hash'       => (string) get_post_meta( $id, '_xrvgal_video_hash', true ),
+			'source_url' => (string) get_post_meta( $id, '_xrvgal_source_url', true ),
 			'desc'       => $desc,
 			'dedicated'  => $dedicated,
 			'dur_iso'    => $dur_iso,
-			'dur_clock'  => xrv_iso_to_clock( $dur_iso ),
-			'dur_sec'    => xrv_iso_to_seconds( $dur_iso ),
+			'dur_clock'  => xrvgal_iso_to_clock( $dur_iso ),
+			'dur_sec'    => xrvgal_iso_to_seconds( $dur_iso ),
 			'upload'     => $ymd,
 			'ymd'        => $ymd,
-			'poster'     => xrv_local_poster_url( $id, $thumb_id ),
-			'poster_mobile' => xrv_mobile_poster_url( $id ),
+			'poster'     => xrvgal_local_poster_url( $id, $thumb_id ),
+			'poster_mobile' => xrvgal_mobile_poster_url( $id ),
 			'poster_srcset' => $poster_ss['srcset'],
 			'poster_sizes'  => $poster_ss['sizes'],
 			'series'     => $groups['series'],
 			'audience'   => $groups['audience'],
 			'topic'      => $groups['topic'],
 			'date_key'   => '' !== $ymd ? (int) str_replace( '-', '', $ymd ) : 0,
-			'search'     => xrv_build_search_index( $id, $term_map, $desc ),
-			'is_short'   => xrv_is_short( $id ),
+			'search'     => xrvgal_build_search_index( $id, $term_map, $desc ),
+			'is_short'   => xrvgal_is_short( $id ),
 			// Set only when this video's own watch page is actually SERVED (on, and no dedicated URL sending
 			// visitors elsewhere): it becomes the VideoObject @id in the gallery schema.
 			'watch_url'  => ( '' === $custom_url && $watch_on ) ? $watch_url : '',
@@ -1418,16 +1561,16 @@ function xrv_render( $atts = array() ) {
 
 	ob_start();
 	?>
-<div<?php echo xrv_root_attrs( $o, array( 'xrv--' . $layout ), array( 'data-layout' => $layout, 'data-sort' => $o['orderby'] ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- every value escaped in xrv_root_attrs ?>>
-	<?php echo xrv_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
+<div<?php echo xrvgal_root_attrs( $o, array( 'xrv--' . $layout ), array( 'data-layout' => $layout, 'data-sort' => $o['orderby'] ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- every value escaped in xrvgal_root_attrs ?>>
+	<?php echo xrvgal_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
 
 	<?php if ( 'library' !== $layout && '' !== $atts['heading'] ) : ?>
-		<h2 class="xrv-section-title"><?php echo esc_html( xrv_brackets( $atts['heading'] ) ); ?></h2>
+		<h2 class="xrv-section-title"><?php echo esc_html( xrvgal_brackets( $atts['heading'] ) ); ?></h2>
 	<?php endif; ?>
 
 	<?php if ( $show_carousel ) : ?>
 		<?php if ( 'library' === $layout ) : ?><h2 class="xrv-section-title">Featured Videos</h2><?php endif; ?>
-		<?php echo xrv_render_carousel( $featured, $caro_cols, $card_meta, $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
+		<?php echo xrvgal_render_carousel( $featured, $caro_cols, $card_meta, $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 	<?php endif; ?>
 
 	<?php if ( $show_grid ) : ?>
@@ -1442,9 +1585,9 @@ function xrv_render( $atts = array() ) {
 				<div class="xrv-ctrls">
 					<?php if ( 'select' === $filter_ui ) {
 						// Facet filters as compact dropdown selects, grouped with Sort on the right of the bar.
-						echo xrv_render_filter_select( 'series',   'Series',   'xrv_series',   $facet['series'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
-						echo xrv_render_filter_select( 'audience', 'Audience', 'xrv_audience', $facet['audience'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
-						echo xrv_render_filter_select( 'topic',    'Topic',    'xrv_topic',    $facet['topic'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+						echo xrvgal_render_filter_select( 'series',   'Series',   'xrvgal_series',   $facet['series'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+						echo xrvgal_render_filter_select( 'audience', 'Audience', 'xrvgal_audience', $facet['audience'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+						echo xrvgal_render_filter_select( 'topic',    'Topic',    'xrvgal_topic',    $facet['topic'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
 					} ?>
 					<div class="xrv-sortwrap">
 						<?php $sort_id = wp_unique_id( 'xrv-sort-' ); // per-instance so the label/for pairing survives multiple galleries on one page ?><label for="<?php echo esc_attr( $sort_id ); ?>">Sort</label>
@@ -1463,9 +1606,9 @@ function xrv_render( $atts = array() ) {
 			<?php
 			if ( 'chips' === $filter_ui ) {
 				// Filter chip rows, one per facet, built from the live counts so no empty filter ever shows.
-				echo xrv_render_filter_group( 'series',   'Series',   'xrv_series',   $facet['series'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
-				echo xrv_render_filter_group( 'audience', 'Audience', 'xrv_audience', $facet['audience'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
-				echo xrv_render_filter_group( 'topic',    'Topic',    'xrv_topic',    $facet['topic'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+				echo xrvgal_render_filter_group( 'series',   'Series',   'xrvgal_series',   $facet['series'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+				echo xrvgal_render_filter_group( 'audience', 'Audience', 'xrvgal_audience', $facet['audience'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+				echo xrvgal_render_filter_group( 'topic',    'Topic',    'xrvgal_topic',    $facet['topic'] ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
 			}
 			?>
 
@@ -1480,7 +1623,7 @@ function xrv_render( $atts = array() ) {
 				// First card eager + high priority = the LCP image. 2.11.0: cards past per_page are printed with
 				// `hidden`, so a delayed or failed script never flashes the whole library (JS takes over on init).
 				foreach ( $records as $i => $r ) {
-					echo xrv_render_card( $r, $card_meta, 0 === $i, $o + array( 'pos' => $i, 'hidden' => $i >= $per_page ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
+					echo xrvgal_render_card( $r, $card_meta, 0 === $i, $o + array( 'pos' => $i, 'hidden' => $i >= $per_page ) ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper
 				}
 				?>
 			</div>
@@ -1493,19 +1636,19 @@ function xrv_render( $atts = array() ) {
 			<div class="xrv-more">
 				<button type="button" class="xrv-loadmore"<?php echo ( $total > $per_page ) ? '' : ' style="display:none"'; ?>>Load More&hellip;</button>
 				<?php if ( $subscribe_url !== '' ) : ?>
-					<a class="xrv-subscribe" href="<?php echo esc_url( $subscribe_url ); ?>" target="_blank" rel="noopener"><svg class="xrv-yt" viewBox="0 0 24 24" aria-hidden="true"><use href="#xrv-i-yt"/></svg> <?php echo esc_html( xrv_brackets( $atts['subscribe_label'] ) ); ?></a>
+					<a class="xrv-subscribe" href="<?php echo esc_url( $subscribe_url ); ?>" target="_blank" rel="noopener"><svg class="xrv-yt" viewBox="0 0 24 24" aria-hidden="true"><use href="#xrv-i-yt"/></svg> <?php echo esc_html( xrvgal_brackets( $atts['subscribe_label'] ) ); ?></a>
 				<?php endif; ?>
 			</div>
 		</section>
 	<?php endif; ?>
 
-	<?php echo xrv_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
+	<?php echo xrvgal_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
 </div>
 	<?php
 	// Emit VideoObject schema for the full set, but only from a layout that shows the grid (so a
 	// standalone carousel does not duplicate the library page's schema).
 	if ( $show_grid ) {
-		echo xrv_schema_jsonld( $records, get_permalink() ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON-LD, hex-encoded in the helper
+		echo xrvgal_schema_jsonld( $records, get_permalink() ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON-LD, hex-encoded in the helper
 	}
 
 	return ob_get_clean();
@@ -1514,9 +1657,9 @@ function xrv_render( $atts = array() ) {
 /* -------------------------------------------------------------------------------------------------
  * 5d. Featured carousel. A horizontal, paged track of cards (3 per page on desktop, 2 on tablet, 1 on
  *     mobile) with prev/next arrows and pagination dots. Reuses the same facade card; cards play in the
- *     lightbox. Pure CSS + a small vanilla controller (see xrv_inline_js).
+ *     lightbox. Pure CSS + a small vanilla controller (see xrvgal_inline_js).
  * ------------------------------------------------------------------------------------------------- */
-function xrv_render_carousel( $records, $cols, $card_meta = 'full', $opts = array() ) {
+function xrvgal_render_carousel( $records, $cols, $card_meta = 'full', $opts = array() ) {
 	if ( empty( $records ) ) {
 		return '';
 	}
@@ -1527,7 +1670,7 @@ function xrv_render_carousel( $records, $cols, $card_meta = 'full', $opts = arra
 		<button type="button" class="xrv-caro-arrow xrv-caro-prev" aria-label="Previous videos">&#8249;</button>
 		<div class="xrv-caro-viewport">
 			<div class="xrv-caro-track">
-				<?php foreach ( $records as $i => $r ) { echo xrv_render_card( $r, $card_meta, false, (array) $opts + array( 'pos' => $i ) ); } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
+				<?php foreach ( $records as $i => $r ) { echo xrvgal_render_card( $r, $card_meta, false, (array) $opts + array( 'pos' => $i ) ); } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 			</div>
 		</div>
 		<button type="button" class="xrv-caro-arrow xrv-caro-next" aria-label="More videos">&#8250;</button>
@@ -1540,11 +1683,11 @@ function xrv_render_carousel( $records, $cols, $card_meta = 'full', $opts = arra
 /* -------------------------------------------------------------------------------------------------
  * 5a. One video card. The initial state is a LOCAL poster + a native <button> play control. No iframe,
  *     no third-party request, no cookie. The facade JS swaps in the youtube-nocookie iframe on click.
- *     2.11.0: $opts carries the display options (xrv_display_opts) plus per-card pos / hidden. With
+ *     2.11.0: $opts carries the display options (xrvgal_display_opts) plus per-card pos / hidden. With
  *     thumb_link = watch the poster is an <a> to the same page as the title: a plain primary click still
  *     plays (the JS cancels the navigation), a modified or middle click opens the page.
  * ------------------------------------------------------------------------------------------------- */
-function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) {
+function xrvgal_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) {
 	$o = array_merge( array(
 		'card_date'  => false,
 		'title_play' => false,
@@ -1561,11 +1704,11 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 	// Tag chips: the display names across the three facet taxonomies, de-duplicated.
 	$tags_html = '';
 	$seen = array();
-	foreach ( array( 'xrv_series' => $r['series'], 'xrv_audience' => $r['audience'], 'xrv_topic' => $r['topic'] ) as $tax => $slugs ) {
+	foreach ( array( 'xrvgal_series' => $r['series'], 'xrvgal_audience' => $r['audience'], 'xrvgal_topic' => $r['topic'] ) as $tax => $slugs ) {
 		foreach ( $slugs as $slug ) {
 			$t = get_term_by( 'slug', $slug, $tax );
 			if ( $t && empty( $seen[ $t->name ] ) ) {
-				$tags_html .= '<span>' . xrv_esc_html( $t->name ) . '</span>';
+				$tags_html .= '<span>' . xrvgal_esc_html( $t->name ) . '</span>';
 				$seen[ $t->name ] = true;
 			}
 		}
@@ -1574,7 +1717,7 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 	$poster = $r['poster'];
 
 	// The resolved day (2.11.0: one source for the card date, data-when, the sort key and the schema).
-	$ymd = isset( $r['ymd'] ) ? (string) $r['ymd'] : xrv_normalize_ymd( $r['upload'] ?? '' );
+	$ymd = isset( $r['ymd'] ) ? (string) $r['ymd'] : xrvgal_normalize_ymd( $r['upload'] ?? '' );
 
 	// Relative upload date ("2 months ago") for the lightbox details panel — rendered server-side so the
 	// modal can show it without any client-side date math. Empty when the video has no date.
@@ -1586,7 +1729,7 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 	}
 
 	$desc_full   = (string) $r['desc'];
-	$desc_vis    = ( (int) $o['desc_chars'] > 0 ) ? xrv_trim_desc( $desc_full, (int) $o['desc_chars'] ) : $desc_full;
+	$desc_vis    = ( (int) $o['desc_chars'] > 0 ) ? xrvgal_trim_desc( $desc_full, (int) $o['desc_chars'] ) : $desc_full;
 	$link_poster = ( 'watch' === $o['thumb_link'] && '' !== $dedicated );
 	/* translators: %s: the video title. */
 	$play_label  = sprintf( __( 'Play video: %s', 'xrv-video-gallery' ), $title );
@@ -1604,7 +1747,7 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 	ob_start();
 	?>
 	<figure class="xrv-card"<?php if ( ! empty( $r['is_short'] ) ) echo ' data-short="1"'; ?><?php if ( ! empty( $o['hidden'] ) ) echo ' hidden'; ?>
-		data-vid="<?php echo esc_attr( xrv_brackets( $r['vid'] ) ); ?>"
+		data-vid="<?php echo esc_attr( xrvgal_brackets( $r['vid'] ) ); ?>"
 		data-provider="<?php echo esc_attr( $r['provider'] ); ?>"
 		data-hash="<?php echo esc_attr( $r['hash'] ?? '' ); ?>"
 		data-series="<?php echo esc_attr( implode( ' ', $r['series'] ) ); ?>"
@@ -1612,22 +1755,22 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 		data-topic="<?php echo esc_attr( implode( ' ', $r['topic'] ) ); ?>"
 		data-date="<?php echo esc_attr( $r['date_key'] ); ?>"
 		data-seconds="<?php echo (int) ( $r['dur_sec'] ?? 0 ); ?>"
-		data-title="<?php echo esc_attr( xrv_brackets( strtolower( $title ) ) ); ?>"
+		data-title="<?php echo esc_attr( xrvgal_brackets( strtolower( $title ) ) ); ?>"
 		<?php if ( null !== $o['pos'] ) : ?>data-pos="<?php echo (int) $o['pos']; ?>" <?php endif; ?>
 		<?php if ( isset( $r['cpos'] ) ) : ?>data-cpos="<?php echo (int) $r['cpos']; ?>" <?php endif; ?>
-		<?php if ( '' !== $when ) : ?>data-when="<?php echo esc_attr( xrv_brackets( $when ) ); ?>" <?php endif; ?>
-		<?php if ( '' !== $desc_full ) : ?>data-desc="<?php echo esc_attr( xrv_brackets( $desc_full ) ); ?>" <?php endif; ?>
-		data-search="<?php echo esc_attr( xrv_brackets( $r['search'] ) ); ?>">
+		<?php if ( '' !== $when ) : ?>data-when="<?php echo esc_attr( xrvgal_brackets( $when ) ); ?>" <?php endif; ?>
+		<?php if ( '' !== $desc_full ) : ?>data-desc="<?php echo esc_attr( xrvgal_brackets( $desc_full ) ); ?>" <?php endif; ?>
+		data-search="<?php echo esc_attr( xrvgal_brackets( $r['search'] ) ); ?>">
 		<div class="xrv-frame">
 			<?php if ( $link_poster ) : ?>
-			<a class="xrv-facade no-prefetch" href="<?php echo esc_url( $dedicated ); ?>" draggable="false" aria-label="<?php echo esc_attr( xrv_brackets( $play_label ) ); ?>">
+			<a class="xrv-facade no-prefetch" href="<?php echo esc_url( $dedicated ); ?>" draggable="false" aria-label="<?php echo esc_attr( xrvgal_brackets( $play_label ) ); ?>">
 			<?php else : ?>
-			<button type="button" class="xrv-facade" aria-label="<?php echo esc_attr( xrv_brackets( $play_label ) ); ?>">
+			<button type="button" class="xrv-facade" aria-label="<?php echo esc_attr( xrvgal_brackets( $play_label ) ); ?>">
 			<?php endif; ?>
 				<?php if ( $poster !== '' ) : ?>
 					<?php $mobile = $r['poster_mobile'] ?? ''; $use_pic = ( '' !== $mobile && empty( $r['is_short'] ) ); ?>
 					<?php if ( $use_pic ) : ?><picture><source media="(max-width: 600px)" srcset="<?php echo esc_url( $mobile ); ?>"><?php endif; ?>
-					<img class="xrv-thumb" src="<?php echo esc_url( $poster ); ?>"<?php if ( ! empty( $r['poster_srcset'] ) ) : ?> srcset="<?php echo esc_attr( $r['poster_srcset'] ); ?>" sizes="<?php echo esc_attr( $r['poster_sizes'] ); ?>"<?php endif; ?> width="480" height="360" loading="<?php echo $eager ? 'eager' : 'lazy'; ?>"<?php echo $eager ? ' fetchpriority="high"' : ''; ?> decoding="async" alt="<?php echo esc_attr( xrv_brackets( $title ) ); ?>"><?php if ( $use_pic ) : ?></picture><?php endif; ?>
+					<img class="xrv-thumb" src="<?php echo esc_url( $poster ); ?>"<?php if ( ! empty( $r['poster_srcset'] ) ) : ?> srcset="<?php echo esc_attr( $r['poster_srcset'] ); ?>" sizes="<?php echo esc_attr( $r['poster_sizes'] ); ?>"<?php endif; ?> width="480" height="360" loading="<?php echo $eager ? 'eager' : 'lazy'; ?>"<?php echo $eager ? ' fetchpriority="high"' : ''; ?> decoding="async" alt="<?php echo esc_attr( xrvgal_brackets( $title ) ); ?>"><?php if ( $use_pic ) : ?></picture><?php endif; ?>
 				<?php else : ?>
 					<span class="xrv-thumb xrv-thumb--ph" aria-hidden="true"></span>
 				<?php endif; ?>
@@ -1638,17 +1781,17 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
 			<?php echo $link_poster ? '</a>' : '</button>'; ?>
 		</div>
 		<figcaption class="xrv-cap">
-			<h3 class="xrv-title"><?php if ( $dedicated !== '' ) : ?><a class="xrv-title-link" href="<?php echo esc_url( $dedicated ); ?>"><?php echo esc_html( xrv_brackets( $title ) ); ?></a><?php else : echo esc_html( xrv_brackets( $title ) ); endif; ?><?php
+			<h3 class="xrv-title"><?php if ( $dedicated !== '' ) : ?><a class="xrv-title-link" href="<?php echo esc_url( $dedicated ); ?>"><?php echo esc_html( xrvgal_brackets( $title ) ); ?></a><?php else : echo esc_html( xrvgal_brackets( $title ) ); endif; ?><?php
 				// 2.13.0: a play button beside the title; the title itself stays a crawlable link to the video page.
-				if ( ! empty( $o['title_play'] ) && empty( $o['watch_button'] ) ) : ?> <button type="button" class="xrv-title-play<?php echo $tp_popup ? ' xrv-title-play--popup' : ''; ?>" aria-label="<?php echo esc_attr( xrv_brackets( $title_play_label ) ); ?>" data-tip="<?php echo esc_attr( xrv_brackets( $title_play_tip ) ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg></button><?php endif; ?></h3>
-			<?php if ( ! empty( $o['card_date'] ) && '' !== $ymd ) { echo xrv_card_date_html( $ymd ); } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
+				if ( ! empty( $o['title_play'] ) && empty( $o['watch_button'] ) ) : ?> <button type="button" class="xrv-title-play<?php echo $tp_popup ? ' xrv-title-play--popup' : ''; ?>" aria-label="<?php echo esc_attr( xrvgal_brackets( $title_play_label ) ); ?>" data-tip="<?php echo esc_attr( xrvgal_brackets( $title_play_tip ) ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg></button><?php endif; ?></h3>
+			<?php if ( ! empty( $o['card_date'] ) && '' !== $ymd ) { echo xrvgal_card_date_html( $ymd ); } // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 			<?php if ( 'title' !== $meta && '' !== $desc_full ) : ?>
-				<?php if ( 'rich' === $o['desc_mode'] ) : ?><p class="xrv-desc xrv-desc--rich"><?php echo xrv_rich_desc_html( $desc_full ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped then wp_kses'd in the helper ?></p>
-				<?php else : ?><p class="xrv-desc"><?php echo esc_html( xrv_brackets( $desc_vis ) ); ?></p><?php endif; ?>
+				<?php if ( 'rich' === $o['desc_mode'] ) : ?><p class="xrv-desc xrv-desc--rich"><?php echo xrvgal_rich_desc_html( $desc_full ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped then wp_kses'd in the helper ?></p>
+				<?php else : ?><p class="xrv-desc"><?php echo esc_html( xrvgal_brackets( $desc_vis ) ); ?></p><?php endif; ?>
 			<?php endif; ?>
 			<?php if ( 'full' === $meta && $tags_html !== '' ) : ?><p class="xrv-tags"><?php echo $tags_html; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- each name is escaped above ?></p><?php endif; ?>
 			<?php // 2.14.0: a labelled play button, pinned to the bottom of the card so buttons line up across a row. ?>
-			<?php if ( ! empty( $o['watch_button'] ) ) : ?><div class="xrv-watch"><button type="button" class="xrv-watch-btn" aria-label="<?php echo esc_attr( xrv_brackets( $watch_label ) ); ?>" data-tip="<?php echo esc_attr( xrv_brackets( $title_play_tip ) ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg><span><?php esc_html_e( 'Watch video', 'xrv-video-gallery' ); ?></span></button></div><?php endif; ?>
+			<?php if ( ! empty( $o['watch_button'] ) ) : ?><div class="xrv-watch"><button type="button" class="xrv-watch-btn" aria-label="<?php echo esc_attr( xrvgal_brackets( $watch_label ) ); ?>" data-tip="<?php echo esc_attr( xrvgal_brackets( $title_play_tip ) ); ?>"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><?php if ( $tp_popup ) : ?><rect x="3" y="5" width="18" height="14" rx="2.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M3 8.75h18" stroke="currentColor" stroke-width="1.8"/><path d="M10.25 11.4v5.2l4.4-2.6z" fill="currentColor"/><?php else : ?><path d="M8 5.5v13l10.5-6.5z"/><?php endif; ?></svg><span><?php esc_html_e( 'Watch video', 'xrv-video-gallery' ); ?></span></button></div><?php endif; ?>
 		</figcaption>
 	</figure>
 	<?php
@@ -1659,7 +1802,7 @@ function xrv_render_card( $r, $meta = 'full', $eager = false, $opts = array() ) 
  * 5b. Filter-group renderer. Prints a chip toggle only for terms that actually occur, with a live count,
  *     ordered by the seeded vocabulary rather than count order.
  * ------------------------------------------------------------------------------------------------- */
-function xrv_render_filter_group( $group, $heading, $taxonomy, $counts ) {
+function xrvgal_render_filter_group( $group, $heading, $taxonomy, $counts ) {
 	if ( empty( $counts ) ) {
 		return '';
 	}
@@ -1685,7 +1828,7 @@ function xrv_render_filter_group( $group, $heading, $taxonomy, $counts ) {
  * 5c. Filter-select renderer. A compact dropdown per facet (single choice + "All"), shown only for
  *     terms that actually occur, ordered by the seeded vocabulary. Used when filter_ui="select".
  * ------------------------------------------------------------------------------------------------- */
-function xrv_render_filter_select( $group, $heading, $taxonomy, $counts ) {
+function xrvgal_render_filter_select( $group, $heading, $taxonomy, $counts ) {
 	if ( empty( $counts ) ) {
 		return '';
 	}
@@ -1713,19 +1856,19 @@ function xrv_render_filter_select( $group, $heading, $taxonomy, $counts ) {
  * 5d. Region endpoint for the geo-aware consent notice (consent_notice="geo"). Cache-safe: the page
  *     stays fully cacheable; only this tiny uncached REST call decides whether the visitor is in a
  *     consent-required region. Country comes from an edge header (Cloudflare CF-IPCountry / WP Engine /
- *     a GeoIP var); sites without one fail SAFE to "consent required". Override via the xrv_consent_required filter.
+ *     a GeoIP var); sites without one fail SAFE to "consent required". Override via the xrvgal_consent_required filter.
  * ------------------------------------------------------------------------------------------------- */
 add_action( 'rest_api_init', function () {
-	register_rest_route( 'xrv/v1', '/region', array(
+	register_rest_route( 'xrvgal/v1', '/region', array(
 		'methods'             => 'GET',
 		'permission_callback' => '__return_true',
-		'callback'            => 'xrv_rest_region',
+		'callback'            => 'xrvgal_rest_region',
 	) );
 } );
 /* Shared edge/server geo detection — used by BOTH the REST endpoint and the Settings status panel. Returns
  * the 2-letter country ('' if none), a human label, and the exact header it came from. No IP lookup, no
  * external call, no bundled DB — the plugin only reads a header the edge/CDN/host already provides. */
-function xrv_geo_country() {
+function xrvgal_geo_country() {
 	$sources = array(
 		'HTTP_CF_IPCOUNTRY'              => 'Cloudflare',
 		'GEOIP_COUNTRY_CODE'             => 'GeoIP module / WP Engine GeoTarget',
@@ -1739,13 +1882,13 @@ function xrv_geo_country() {
 	}
 	return array( 'country' => '', 'source' => '', 'header' => '' );
 }
-function xrv_is_consent_region( $cc ) {
+function xrvgal_is_consent_region( $cc ) {
 	$eea_uk_ch = array( 'AT','BE','BG','HR','CY','CZ','DK','EE','FI','FR','DE','GR','HU','IE','IT','LV','LT','LU','MT','NL','PL','PT','RO','SK','SI','ES','SE','IS','LI','NO','GB','CH' );
 	return ( '' === $cc || 'XX' === $cc ) ? true : in_array( $cc, $eea_uk_ch, true ); // unknown -> fail safe to required
 }
-function xrv_rest_region() {
-	$g = xrv_geo_country();
-	$required = (bool) apply_filters( 'xrv_consent_required', xrv_is_consent_region( $g['country'] ), $g['country'] );
+function xrvgal_rest_region() {
+	$g = xrvgal_geo_country();
+	$required = (bool) apply_filters( 'xrvgal_consent_required', xrvgal_is_consent_region( $g['country'] ), $g['country'] );
 	$res = new WP_REST_Response( array( 'country' => $g['country'], 'consent_required' => $required, 'source' => $g['source'] ), 200 );
 	$res->header( 'Cache-Control', 'no-store, max-age=0' );
 	return $res;
@@ -1756,22 +1899,22 @@ function xrv_rest_region() {
  *    Built inline on every render and regenerated from the records, so adding or editing a video updates
  *    the schema with no manual JSON editing. Each VideoObject carries the required and recommended Google
  *    fields (name, description, thumbnailUrl, uploadDate, duration, contentUrl, embedUrl, publisher). The
- *    publisher @id is host-derived and exposed via apply_filters('xrv_org_id', ...) so it can be pinned
+ *    publisher @id is host-derived and exposed via apply_filters('xrvgal_org_id', ...) so it can be pinned
  *    to be IDENTICAL to the Organization @id your SEO plugin already emits — the two then MERGE into one
  *    entity instead of competing.
  *
  *    LAUNCH NOTE: if an SEO plugin (Yoast, Rank Math, etc.) emits an Organization node in the page head,
- *    view-source to find its exact @id and pin xrv_org_id to that string. The filter makes this a one-
+ *    view-source to find its exact @id and pin xrvgal_org_id to that string. The filter makes this a one-
  *    line config in the theme's functions.php, not a code change here. With no SEO plugin, the default
  *    host-derived @id and the minimal Organization node below stand on their own.
  * ================================================================================================= */
 
-function xrv_org_id() {
-	return apply_filters( 'xrv_org_id', untrailingslashit( home_url() ) . '/#organization' );
+function xrvgal_org_id() {
+	return apply_filters( 'xrvgal_org_id', untrailingslashit( home_url() ) . '/#organization' );
 }
 
-function xrv_schema_jsonld( $records, $page_url = '' ) {
-	$org_id     = xrv_org_id();
+function xrvgal_schema_jsonld( $records, $page_url = '' ) {
+	$org_id     = xrvgal_org_id();
 	$website_id = untrailingslashit( home_url() ) . '/#website';
 	if ( empty( $page_url ) ) {
 		$qid      = get_queried_object_id();
@@ -1805,11 +1948,11 @@ function xrv_schema_jsonld( $records, $page_url = '' ) {
 		if ( $r['poster'] !== '' ) {
 			$thumbs[] = $r['poster'];
 		}
-		$rt = xrv_remote_thumb_url( $r['vid'], $r['provider'] );
+		$rt = xrvgal_remote_thumb_url( $r['vid'], $r['provider'] );
 		if ( '' !== $rt ) { $thumbs[] = $rt; }
 		$node['thumbnailUrl'] = $thumbs;
 
-		$upload = isset( $r['ymd'] ) ? (string) $r['ymd'] : (string) $r['upload']; // 2.11.0: the resolved day (xrv_video_ymd)
+		$upload = isset( $r['ymd'] ) ? (string) $r['ymd'] : (string) $r['upload']; // 2.11.0: the resolved day (xrvgal_video_ymd)
 		if ( $upload !== '' ) {
 			$node['uploadDate'] = $upload;
 		}
@@ -1817,8 +1960,8 @@ function xrv_schema_jsonld( $records, $page_url = '' ) {
 			$node['duration'] = $r['dur_iso'];
 		}
 
-		$node['contentUrl'] = ! empty( $r['source_url'] ) ? $r['source_url'] : xrv_watch_url( $r['vid'], $r['provider'] );
-		$node['embedUrl']   = xrv_embed_url( $r['vid'], $r['provider'], isset( $r['hash'] ) ? $r['hash'] : '' );
+		$node['contentUrl'] = ! empty( $r['source_url'] ) ? $r['source_url'] : xrvgal_watch_url( $r['vid'], $r['provider'] );
+		$node['embedUrl']   = xrvgal_embed_url( $r['vid'], $r['provider'], isset( $r['hash'] ) ? $r['hash'] : '' );
 		$node['publisher']  = $org_ref;
 		// 2.11.0: url = the page the card's title (and a linked poster) points to.
 		if ( ! empty( $r['dedicated'] ) ) {
@@ -1826,13 +1969,13 @@ function xrv_schema_jsonld( $records, $page_url = '' ) {
 		}
 
 		// Let sites extend a single VideoObject node (e.g. add `about`, `transcript`, `regionsAllowed`).
-		$node = apply_filters( 'xrv_video_schema', $node, $r );
+		$node = apply_filters( 'xrvgal_video_schema', $node, $r );
 
 		$items[] = array( '@type' => 'ListItem', 'position' => $pos, 'item' => $node );
 		$pos++;
 	}
 
-	// A minimal Organization node, defined once. Its @id matches xrv_org_id(), so when an SEO plugin emits
+	// A minimal Organization node, defined once. Its @id matches xrvgal_org_id(), so when an SEO plugin emits
 	// its own Organization node under the same @id the two MERGE into one entity instead of competing.
 	$org_node = array(
 		'@type' => 'Organization',
@@ -1841,7 +1984,7 @@ function xrv_schema_jsonld( $records, $page_url = '' ) {
 		'url'   => home_url( '/' ),
 	);
 
-	$list_name = html_entity_decode( (string) apply_filters( 'xrv_list_name', get_bloginfo( 'name' ) . ' video library' ), ENT_QUOTES, 'UTF-8' );
+	$list_name = html_entity_decode( (string) apply_filters( 'xrvgal_list_name', get_bloginfo( 'name' ) . ' video library' ), ENT_QUOTES, 'UTF-8' );
 
 	$collection = array(
 		'@type'      => 'CollectionPage',
@@ -1865,13 +2008,13 @@ function xrv_schema_jsonld( $records, $page_url = '' ) {
 		'@graph'   => array( $org_node, $collection ),
 	);
 
-	return xrv_jsonld_script( $graph );
+	return xrvgal_jsonld_script( $graph );
 }
 
 /* 2.11.0: print a JSON-LD graph. Brackets INSIDE JSON strings are written as [ / ], so a
  * description containing [video src=…] can never become a shortcode if the page passes through
  * do_shortcode after us (the block path). Structural brackets (arrays) are untouched. */
-function xrv_jsonld_script( $graph ) {
+function xrvgal_jsonld_script( $graph ) {
 	$json = (string) wp_json_encode( $graph, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP );
 	$safe = preg_replace_callback( '/"[^"\\\\]*(?:\\\\.[^"\\\\]*)*"/s', function( $m ) {
 		return str_replace( array( '[', ']' ), array( '\u005b', '\u005d' ), $m[0] );
@@ -1883,24 +2026,24 @@ function xrv_jsonld_script( $graph ) {
  * 6a. Parse a "key moments" textarea ("M:SS Label" per line, or "H:MM:SS Label") into schema.org Clip
  *     nodes with startOffset / endOffset / a deep-linked url. Drives Google's key-moments rich result.
  * ------------------------------------------------------------------------------------------------- */
-function xrv_parse_chapters( $text, $content_url ) {
-	return xrv_chapter_clips( xrv_chapter_starts( $text ), $content_url );
+function xrvgal_parse_chapters( $text, $content_url ) {
+	return xrvgal_chapter_clips( xrvgal_chapter_starts( $text ), $content_url );
 }
 /** Typed chapters as [ [ 'start' => seconds, 'name' => label ], … ]. Lines without a leading time are ignored. */
-function xrv_chapter_starts( $text ) {
+function xrvgal_chapter_starts( $text ) {
 	$starts = array();
 	foreach ( preg_split( '/\r\n|\r|\n/', (string) $text ) as $line ) {
 		if ( preg_match( '/^(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\s+(.+)$/', trim( $line ), $m ) ) {
-			$starts[] = array( 'start' => xrv_hms_seconds( $m ), 'name' => trim( $m[4] ) );
+			$starts[] = array( 'start' => xrvgal_hms_seconds( $m ), 'name' => trim( $m[4] ) );
 		}
 	}
 	return $starts;
 }
 /** Seconds from a match whose groups 1-3 are hours (may be empty), minutes and seconds. */
-function xrv_hms_seconds( $m ) {
+function xrvgal_hms_seconds( $m ) {
 	return ( (int) $m[1] * 3600 ) + ( (int) $m[2] * 60 ) + (int) $m[3];
 }
-function xrv_chapter_clips( $starts, $content_url ) {
+function xrvgal_chapter_clips( $starts, $content_url ) {
 	$clips = array();
 	$n = count( $starts );
 	for ( $i = 0; $i < $n; $i++ ) {
@@ -1923,7 +2066,7 @@ function xrv_chapter_clips( $starts, $content_url ) {
  * times) is not a chapter list and returns array(). Accepts "0:00 Intro", "0:00 - Intro", "(0:00) Intro" and
  * bulleted lines. $duration (seconds, 0 = unknown) rejects a list that runs past the end of the video.
  */
-function xrv_description_chapters( $desc, $duration = 0 ) {
+function xrvgal_description_chapters( $desc, $duration = 0 ) {
 	$starts = array();
 	foreach ( preg_split( '/\r\n|\r|\n/', (string) $desc ) as $line ) {
 		if ( ! preg_match( '/^[\s\-*•▶►]*[\[(]?(?:(\d{1,2}):)?(\d{1,2}):([0-5]\d)[\])]?(?!\d)[\s\-–—:|.]*(.+)$/u', $line, $m ) ) {
@@ -1931,7 +2074,7 @@ function xrv_description_chapters( $desc, $duration = 0 ) {
 		}
 		$name = trim( $m[4] );
 		if ( ! preg_match( '/[\p{L}\p{N}]/u', $name ) ) { continue; }
-		$at = xrv_hms_seconds( $m );
+		$at = xrvgal_hms_seconds( $m );
 		if ( ! $starts && 0 !== $at ) { continue; } // the list has not begun yet
 		if ( $starts && $at <= $starts[ count( $starts ) - 1 ]['start'] ) { return array(); }
 		$starts[] = array( 'start' => $at, 'name' => $name );
@@ -1944,13 +2087,13 @@ function xrv_description_chapters( $desc, $duration = 0 ) {
 }
 
 /** 2.16.0: the chapters of one video: the ones typed in the editor, else (chapters_auto) the description's. */
-function xrv_video_chapters( $post_id ) {
-	$starts = xrv_chapter_starts( get_post_meta( $post_id, '_xrv_chapters', true ) );
-	$s      = xrv_get_settings();
+function xrvgal_video_chapters( $post_id ) {
+	$starts = xrvgal_chapter_starts( get_post_meta( $post_id, '_xrvgal_chapters', true ) );
+	$s      = xrvgal_get_settings();
 	if ( ! $starts && ! empty( $s['chapters_auto'] ) ) {
-		$starts = xrv_description_chapters(
-			(string) get_post_meta( $post_id, '_xrv_description', true ),
-			xrv_iso_to_seconds( (string) get_post_meta( $post_id, '_xrv_duration_iso', true ) )
+		$starts = xrvgal_description_chapters(
+			(string) get_post_meta( $post_id, '_xrvgal_description', true ),
+			xrvgal_iso_to_seconds( (string) get_post_meta( $post_id, '_xrvgal_duration_iso', true ) )
 		);
 	}
 	return $starts;
@@ -1961,8 +2104,8 @@ function xrv_video_chapters( $post_id ) {
  * link to this page with ?t=SECONDS, so it can be shared, opened in a new tab and matched to the Clip markup;
  * the script plays or seeks in place. Hosts XRV cannot seek get the same list as plain text.
  */
-function xrv_chapters_html( $post_id, $provider ) {
-	$starts = xrv_video_chapters( $post_id );
+function xrvgal_chapters_html( $post_id, $provider ) {
+	$starts = xrvgal_video_chapters( $post_id );
 	if ( ! $starts ) { return ''; }
 	$link = in_array( $provider, array( 'youtube', 'vimeo', 'file' ), true );
 	$page = (string) get_permalink( $post_id );
@@ -1970,16 +2113,16 @@ function xrv_chapters_html( $post_id, $provider ) {
 	foreach ( $starts as $c ) {
 		$at    = (int) $c['start'];
 		$clock = $at >= 3600 ? sprintf( '%d:%02d:%02d', intdiv( $at, 3600 ), intdiv( $at % 3600, 60 ), $at % 60 ) : sprintf( '%d:%02d', intdiv( $at, 60 ), $at % 60 );
-		$inner = '<span class="xrv-chapters__at">' . esc_html( $clock ) . '</span> <span>' . xrv_esc_html( $c['name'] ) . '</span>';
+		$inner = '<span class="xrv-chapters__at">' . esc_html( $clock ) . '</span> <span>' . xrvgal_esc_html( $c['name'] ) . '</span>';
 		$out  .= '<li>' . ( $link ? '<a href="' . esc_url( add_query_arg( 't', $at, $page ) ) . '" data-xrv-t="' . $at . '">' . $inner . '</a>' : $inner ) . '</li>';
 	}
 	return $out . '</ol></nav>';
 }
 
 /** 2.16.0: the call to action under the player on a video's own page (cta_when = below | both). */
-function xrv_cta_html( $o ) {
+function xrvgal_cta_html( $o ) {
 	if ( ! in_array( $o['cta_when'], array( 'below', 'both' ), true ) ) { return ''; }
-	return '<p class="xrv-cta-row"><a class="xrv-cta" href="' . esc_url( $o['cta_url'] ) . '">' . xrv_esc_html( $o['cta_label'] ) . '</a></p>';
+	return '<p class="xrv-cta-row"><a class="xrv-cta" href="' . esc_url( $o['cta_url'] ) . '">' . xrvgal_esc_html( $o['cta_label'] ) . '</a></p>';
 }
 
 /* -------------------------------------------------------------------------------------------------
@@ -1989,33 +2132,33 @@ function xrv_cta_html( $o ) {
  *     date), duration, contentUrl, embedUrl, publisher (merged org @id), inLanguage, isFamilyFriendly,
  *     transcript, key-moment Clips, and keywords. Validated against the Video rich-results requirements.
  * ------------------------------------------------------------------------------------------------- */
-function xrv_single_video_schema( $post_id ) {
-	$provider = (string) get_post_meta( $post_id, '_xrv_provider', true );
+function xrvgal_single_video_schema( $post_id ) {
+	$provider = (string) get_post_meta( $post_id, '_xrvgal_provider', true );
 	$provider = $provider !== '' ? $provider : 'youtube';
-	$vid      = (string) get_post_meta( $post_id, '_xrv_video_id', true );
-	$hash     = (string) get_post_meta( $post_id, '_xrv_video_hash', true );
+	$vid      = (string) get_post_meta( $post_id, '_xrvgal_video_id', true );
+	$hash     = (string) get_post_meta( $post_id, '_xrvgal_video_hash', true );
 	if ( $vid === '' ) {
 		return '';
 	}
 
 	$title  = html_entity_decode( get_the_title( $post_id ), ENT_QUOTES, 'UTF-8' ); // 2.11.0: no literal &#8217; in the name
-	$desc   = (string) get_post_meta( $post_id, '_xrv_description', true );
+	$desc   = (string) get_post_meta( $post_id, '_xrvgal_description', true );
 	$desc   = $desc !== '' ? $desc : $title;
-	$upload = xrv_video_ymd( $post_id ); // uploadDate is required: the normalised upload date, else the post date
-	$dur    = (string) get_post_meta( $post_id, '_xrv_duration_iso', true );
-	$thumb  = (int) get_post_meta( $post_id, '_xrv_local_thumb_id', true );
-	$source = (string) get_post_meta( $post_id, '_xrv_source_url', true );
-	$transcript = (string) get_post_meta( $post_id, '_xrv_transcript', true );
+	$upload = xrvgal_video_ymd( $post_id ); // uploadDate is required: the normalised upload date, else the post date
+	$dur    = (string) get_post_meta( $post_id, '_xrvgal_duration_iso', true );
+	$thumb  = (int) get_post_meta( $post_id, '_xrvgal_local_thumb_id', true );
+	$source = (string) get_post_meta( $post_id, '_xrvgal_source_url', true );
+	$transcript = (string) get_post_meta( $post_id, '_xrvgal_transcript', true );
 
-	$content_url = $source !== '' ? $source : xrv_watch_url( $vid, $provider );
+	$content_url = $source !== '' ? $source : xrvgal_watch_url( $vid, $provider );
 	$page        = get_permalink( $post_id );
 
 	$thumbs = array();
-	$poster = xrv_local_poster_url( $post_id, $thumb );
+	$poster = xrvgal_local_poster_url( $post_id, $thumb );
 	if ( $poster !== '' ) {
 		$thumbs[] = $poster;
 	}
-	$rt = xrv_remote_thumb_url( $vid, $provider );
+	$rt = xrvgal_remote_thumb_url( $vid, $provider );
 	if ( '' !== $rt ) { $thumbs[] = $rt; }
 
 	$node = array(
@@ -2026,9 +2169,9 @@ function xrv_single_video_schema( $post_id ) {
 		'thumbnailUrl'     => $thumbs,
 		'uploadDate'       => $upload,
 		'contentUrl'       => $content_url,
-		'embedUrl'         => xrv_embed_url( $vid, $provider, $hash ),
-		'publisher'        => array( '@id' => xrv_org_id() ),
-		'inLanguage'       => apply_filters( 'xrv_video_language', 'en', $post_id ),
+		'embedUrl'         => xrvgal_embed_url( $vid, $provider, $hash ),
+		'publisher'        => array( '@id' => xrvgal_org_id() ),
+		'inLanguage'       => apply_filters( 'xrvgal_video_language', 'en', $post_id ),
 		'isFamilyFriendly' => true,
 		'mainEntityOfPage' => $page,
 	);
@@ -2039,16 +2182,16 @@ function xrv_single_video_schema( $post_id ) {
 		$node['transcript'] = $transcript;
 	}
 	// 2.16.0: with the chapter list on the page, each Clip points at this page (?t=), which plays from there.
-	$settings = xrv_get_settings();
+	$settings = xrvgal_get_settings();
 	$on_page  = ! empty( $settings['watch_chapters'] ) && in_array( $provider, array( 'youtube', 'vimeo', 'file' ), true );
-	$clips    = xrv_chapter_clips( xrv_video_chapters( $post_id ), $on_page ? $page : $content_url );
+	$clips    = xrvgal_chapter_clips( xrvgal_video_chapters( $post_id ), $on_page ? $page : $content_url );
 	if ( $clips ) {
 		$node['hasPart'] = $clips;
 	}
 
 	// keywords: every taxonomy term name assigned to the video (series + audience + topic + condition).
 	$kw = array();
-	foreach ( array( 'xrv_series', 'xrv_audience', 'xrv_topic', 'xrv_condition' ) as $tax ) {
+	foreach ( array( 'xrvgal_series', 'xrvgal_audience', 'xrvgal_topic', 'xrvgal_condition' ) as $tax ) {
 		if ( ! taxonomy_exists( $tax ) ) {
 			continue;
 		}
@@ -2062,78 +2205,112 @@ function xrv_single_video_schema( $post_id ) {
 		$node['keywords'] = implode( ', ', $kw );
 	}
 
-	$node = apply_filters( 'xrv_video_schema', $node, array( 'id' => $post_id, 'vid' => $vid, 'provider' => $provider ) );
+	$node = apply_filters( 'xrvgal_video_schema', $node, array( 'id' => $post_id, 'vid' => $vid, 'provider' => $provider ) );
 
 	$graph = array(
 		'@context' => 'https://schema.org',
 		'@graph'   => array(
-			array( '@type' => 'Organization', '@id' => xrv_org_id(), 'name' => html_entity_decode( get_bloginfo( 'name' ), ENT_QUOTES, 'UTF-8' ), 'url' => home_url( '/' ) ),
+			array( '@type' => 'Organization', '@id' => xrvgal_org_id(), 'name' => html_entity_decode( get_bloginfo( 'name' ), ENT_QUOTES, 'UTF-8' ), 'url' => home_url( '/' ) ),
 			$node,
 		),
 	);
-	return xrv_jsonld_script( $graph );
+	return xrvgal_jsonld_script( $graph );
 }
 
 /* =================================================================================================
  * 7. INLINE ASSETS  (SVG sprite, scoped critical CSS, vanilla JS)
- *    Emitted inline inside the rendered block, namespaced under .xrv- and the .xrv wrapper class. Inlining is
- *    deliberate: first paint is self-sufficient, the styles survive a performance plugin's unused-CSS
- *    pass (inline styles are not removal candidates), and the tool stays theme-independent.
+ *    Printed inline by WordPress's own enqueue functions, namespaced under .xrv- and the .xrv wrapper class.
+ *    Inlining is deliberate: first paint is self-sufficient, the styles survive a performance plugin's
+ *    unused-CSS pass (inline styles are not removal candidates), and the tool stays theme-independent.
  *    WCAG AA: 4.5:1 text contrast, 3:1 non-text/focus ring.
  * ================================================================================================= */
 
-/* Emit the shared inline assets (SVG sprite + CSS, and the JS) only ONCE per request, so multiple
- * galleries/shortcodes on a single page don't duplicate ~29KB of identical inline payload. The JS already
- * initialises every .xrv root, so one copy serves all instances. */
-function xrv_head_assets_once() {
+/* The icon sprite is printed once per request, inside the first gallery (or video) on the page; the same call
+ * loads the stylesheet. The script initialises every .xrv root, so one copy serves all instances. */
+function xrvgal_head_assets_once() {
 	static $done = false;
+	xrvgal_enqueue_assets();
 	if ( $done ) { return ''; }
 	$done = true;
-	// 2.11.0: the no-JS / blocked-JS restore for cards printed past per_page with the hidden attribute (the
-	// script reveals them in pages; without it, every card shows and the Load more button hides).
-	$noscript = '<noscript><style>.xrv .xrv-grid .xrv-card[hidden]{display:block!important}.xrv .xrv-loadmore{display:none!important}</style></noscript>';
-	return xrv_icon_sprite() . "\n" . xrv_inline_css() . xrv_dynamic_css() . $noscript;
+	return xrvgal_icon_sprite() . "\n";
+}
+
+/* The stylesheet and the script are enqueued as handles with no file, so their content prints inline and first
+ * paint needs no extra request. */
+function xrvgal_enqueue_assets() {
+	if ( ! wp_style_is( 'xrvgal', 'registered' ) ) {
+		wp_register_style( 'xrvgal', false, array(), XRVGAL_VERSION );
+		wp_add_inline_style( 'xrvgal', xrvgal_inline_css() . xrvgal_dynamic_css() );
+	}
+	if ( ! wp_script_is( 'xrvgal', 'registered' ) ) {
+		wp_register_script( 'xrvgal', false, array(), XRVGAL_VERSION, true );
+		wp_add_inline_script( 'xrvgal', xrvgal_inline_js() );
+	}
+	wp_enqueue_style( 'xrvgal' );
+	wp_enqueue_script( 'xrvgal' );
+}
+
+/* Print the stylesheet in the head when the page is known to hold a gallery. A gallery placed anywhere else (a
+ * widget, a theme template) still loads it while rendering; WordPress then prints it in the footer. */
+add_action( 'wp_enqueue_scripts', 'xrvgal_enqueue_early' );
+function xrvgal_enqueue_early() {
+	$needed = is_singular( 'xroad_video' );
+	if ( ! $needed && isset( $GLOBALS['wp_query']->posts ) ) {
+		foreach ( (array) $GLOBALS['wp_query']->posts as $post ) {
+			if ( $post instanceof WP_Post && ( false !== strpos( $post->post_content, '[xroad-video' ) || has_block( 'xroad/videos', $post ) ) ) {
+				$needed = true;
+				break;
+			}
+		}
+	}
+	/** Return true to load the gallery's styles in the head on a page XRV cannot recognise by itself. */
+	if ( apply_filters( 'xrvgal_load_assets_early', $needed ) ) {
+		xrvgal_enqueue_assets();
+	}
 }
 
 /* Per-site brand override for the play-button color combo (Settings -> Play button color). Emits the two
  * CSS vars only when set; otherwise the button inherits --xrv-primary / --xrv-action (the brand tokens).
  * Values are sanitize_hex_color'd on save, so they are safe to inline here. */
-function xrv_dynamic_css() {
-	$s    = xrv_get_settings();
+function xrvgal_dynamic_css() {
+	$s    = xrvgal_get_settings();
 	$base = isset( $s['icon_color'] ) ? $s['icon_color'] : '';
 	$hov  = isset( $s['icon_hover'] ) ? $s['icon_hover'] : '';
 	if ( '' === $base && '' === $hov ) { return ''; }
 	$v  = '' !== $base ? '--xrv-play:' . $base . ';' : '';
 	$v .= '' !== $hov ? '--xrv-play-hover:' . $hov . ';' : '';
-	return "\n" . '<style id="xrv-dynamic">.xrv{' . $v . '}</style>';
-}
-function xrv_footer_js_once() {
-	static $done = false;
-	if ( $done ) { return ''; }
-	$done = true;
-	return xrv_inline_script_tag( 'xrv-js', xrv_inline_js() );
+	return "\n.xrv{" . $v . '}';
 }
 
-/* 2.11.0: the inline script tag with a stable id (xrv-js, like the xrv-css style) and the
- * xrv_inline_script_attrs filter, so a performance plugin's delay / defer / combine step can be told to leave
- * the facade alone, e.g. add_filter( 'xrv_inline_script_attrs', fn() => array( 'data-no-optimize' => '1',
- * 'data-no-defer' => '1', 'nowprocket' => true ) ). A true value prints a bare attribute. */
-function xrv_inline_script_tag( $id, $js ) {
-	$attrs = (array) apply_filters( 'xrv_inline_script_attrs', array(), $id );
-	$out   = '<script id="' . esc_attr( $id ) . '"';
-	foreach ( $attrs as $k => $v ) {
+/* A page builder's preview fetches a gallery over AJAX, where no footer runs, so the assets print with it. */
+function xrvgal_footer_js_once() {
+	static $done = false;
+	if ( $done || ! wp_doing_ajax() ) { return ''; }
+	$done = true;
+	ob_start();
+	wp_print_styles( 'xrvgal' );
+	wp_print_scripts( 'xrvgal' );
+	return ob_get_clean();
+}
+
+/* Extra attributes for the gallery's script tag through the xrvgal_inline_script_attrs filter, so a performance
+ * plugin's delay / defer / combine step can be told to leave the facade alone, e.g.
+ * add_filter( 'xrvgal_inline_script_attrs', fn() => array( 'data-no-optimize' => '1', 'nowprocket' => true ) ).
+ * A true value prints a bare attribute. */
+add_filter( 'wp_inline_script_attributes', 'xrvgal_script_tag_attrs' );
+function xrvgal_script_tag_attrs( $attributes ) {
+	if ( ! isset( $attributes['id'] ) || 'xrvgal-js-after' !== $attributes['id'] ) {
+		return $attributes;
+	}
+	foreach ( (array) apply_filters( 'xrvgal_inline_script_attrs', array(), $attributes['id'] ) as $k => $v ) {
 		$k = preg_replace( '/[^A-Za-z0-9_:\-]/', '', (string) $k );
 		if ( '' === $k || 'id' === strtolower( $k ) || false === $v || null === $v ) { continue; }
-		$out .= ( true === $v ) ? ' ' . $k : ' ' . $k . '="' . esc_attr( (string) $v ) . '"';
+		$attributes[ $k ] = ( true === $v ) ? true : (string) $v;
 	}
-	// The body sits inside an HTML comment (<!-- ... //-->, read by JS engines as two line comments). Block
-	// themes run wptexturize() over the whole rendered template, and its HTML splitter treats a JS "<" (as in
-	// "a <= b") as the start of a tag and rewrites every "&" up to the next ">" as "&#038;", which breaks
-	// "&&". wptexturize skips comments entirely. The script contains no "-->" and no "</script".
-	return $out . ">\n<!--\n" . $js . "\n//-->\n</script>";
+	return $attributes;
 }
 
-function xrv_icon_sprite() {
+function xrvgal_icon_sprite() {
 	return <<<'SVG'
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><defs>
 <symbol id="xrv-i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></symbol>
@@ -2144,9 +2321,10 @@ function xrv_icon_sprite() {
 SVG;
 }
 
-function xrv_inline_css() {
+function xrvgal_inline_css() {
 	return <<<'CSS'
-<style id="xrv-css">
+/* Without JavaScript, cards past per_page (printed with the hidden attribute) all show and Load more hides. */
+@media (scripting:none){.xrv .xrv-grid .xrv-card[hidden]{display:block!important}.xrv .xrv-loadmore{display:none!important}}
 .xrv{font-family:var(--xrv-font, 'Gotham',Helvetica,Arial,sans-serif) !important;color:var(--xrv-text,#1a2332) !important;line-height:1.55 !important;max-width:1180px;margin:0 auto;padding:0}
 .xrv *,.xrv *::before,.xrv *::after{box-sizing:border-box}
 .xrv h3{font-family:inherit !important;line-height:1.3 !important;margin:0;font-weight:700;text-align:left}
@@ -2425,11 +2603,10 @@ body.xrv-modal-open{overflow:hidden}
 .xrv-grid--shelf::-webkit-scrollbar{height:8px}
 .xrv-grid--shelf::-webkit-scrollbar-thumb{background:rgba(0,0,0,.22);border-radius:8px}
 .xrv-grid--shelf .xrv-card,.xrv-grid--shelf .xrv-card[data-short]{flex:0 0 auto;width:230px;max-width:72vw;margin:0;scroll-snap-align:start;display:block}
-</style>
 CSS;
 }
 
-function xrv_inline_js() {
+function xrvgal_inline_js() {
 	return <<<'JS'
 (function(){
 	/* ---- Shared lightbox modal (one per page, lazy, appended to <body>) ---- */
@@ -3144,22 +3321,22 @@ JS;
  *    share one code path.
  * ================================================================================================= */
 
-add_shortcode( 'xroad-videos', 'xrv_render' );
+add_shortcode( 'xroad-videos', 'xrvgal_render' );
 
 /* Single-video embed: [xroad-video id="123"] drops ONE video inline (same privacy-first facade +
- * VideoObject schema as its dedicated page) by reusing xrv_render_single() — for editorial placements
+ * VideoObject schema as its dedicated page) by reusing xrvgal_render_single() — for editorial placements
  * like /about/ that sit a specific video in the page flow. Provider-agnostic via the 2.0 sources. */
-add_shortcode( 'xroad-video', 'xrv_shortcode_single' );
-function xrv_shortcode_single( $atts ) {
+add_shortcode( 'xroad-video', 'xrvgal_shortcode_single' );
+function xrvgal_shortcode_single( $atts ) {
 	$a  = shortcode_atts( array( 'id' => 0, 'url' => '', 'poster' => '', 'title' => '', 'playback' => 'inline' ), $atts, 'xroad-video' );
 	$id = (int) $a['id'];
 	// A published CPT video id renders the curated (schema-rich) single embed.
 	if ( $id && 'xroad_video' === get_post_type( $id ) && 'publish' === get_post_status( $id ) ) {
-		return xrv_render_single( $id, $a['playback'] ); // playback="lightbox" pops a modal; default plays in place
+		return xrvgal_render_single( $id, $a['playback'] ); // playback="lightbox" pops a modal; default plays in place
 	}
 	// Otherwise a pasted url renders an ad-hoc facade for ANY supported host, no CPT entry needed.
 	if ( '' !== trim( (string) $a['url'] ) ) {
-		return xrv_render_single_url( trim( (string) $a['url'] ), $a['playback'], (string) $a['poster'], (string) $a['title'] );
+		return xrvgal_render_single_url( trim( (string) $a['url'] ), $a['playback'], (string) $a['poster'], (string) $a['title'] );
 	}
 	// Neither given: a visible hint for editors (the singular tag is easy to confuse with the gallery).
 	return current_user_can( 'edit_posts' )
@@ -3167,19 +3344,19 @@ function xrv_shortcode_single( $atts ) {
 		: '';
 }
 
-add_action( 'init', 'xrv_register_block' );
-function xrv_register_block() {
+add_action( 'init', 'xrvgal_register_block' );
+function xrvgal_register_block() {
 	if ( ! function_exists( 'register_block_type' ) ) {
 		return;
 	}
 	// No-build editor UI: a dependency-only handle (false src) carries the inline registerBlockType call,
 	// loaded in the editor as the block's editor_script (mirrors the xrv-admin inline pattern).
-	wp_register_script( 'xrv-block', false, array( 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components' ), XRV_VERSION, true );
-	wp_add_inline_script( 'xrv-block', xrv_block_editor_js() );
+	wp_register_script( 'xrvgal-block', false, array( 'wp-blocks', 'wp-element', 'wp-block-editor', 'wp-components' ), XRVGAL_VERSION, true );
+	wp_add_inline_script( 'xrvgal-block', xrvgal_block_editor_js() );
 	$str = array( 'type' => 'string' );
 	register_block_type( 'xroad/videos', array(
-		'render_callback' => function( $attributes ) { return xrv_render( (array) $attributes ); },
-		'editor_script'   => 'xrv-block',
+		'render_callback' => function( $attributes ) { return xrvgal_render( (array) $attributes ); },
+		'editor_script'   => 'xrvgal-block',
 		'attributes'      => array(
 			'layout' => $str, 'columns' => $str, 'playback' => $str, 'lightbox_details' => $str, 'controls' => $str, 'filter_ui' => $str, 'card_meta' => $str, 'shorts' => $str,
 			'per_page' => $str, 'load_more' => $str, 'featured_limit' => $str, 'heading' => $str,
@@ -3197,7 +3374,7 @@ function xrv_register_block() {
 	) );
 }
 /* Inline Gutenberg editor UI (vanilla wp.* — no JSX/build). Empty values inherit the site Settings defaults. */
-function xrv_block_editor_js() {
+function xrvgal_block_editor_js() {
 	return <<<'JS'
 ( function( blocks, element, blockEditor, components ){
 	if(!blocks || !element || !blockEditor || !components) return;
@@ -3297,15 +3474,15 @@ JS;
  *     The CPT is public, so WordPress serves a single-post URL per video. The facade only renders via
  *     the shortcode/block, so without this the single view would show just the (empty) post body. Two
  *     behaviours, in priority order:
- *       1. If the video has a Dedicated Page URL (_xrv_dedicated_url), redirect the single to it. This is
+ *       1. If the video has a Dedicated Page URL (_xrvgal_dedicated_url), redirect the single to it. This is
  *          for sites whose canonical per-video pages live elsewhere; the curated entry points there
  *          instead of creating a thin or competing page. Status is filterable (default 301).
  *       2. Otherwise render a self-contained single-video facade (poster + click-to-load) plus the
  *          VideoObject JSON-LD, prepended to the post content, so the page actually shows the video.
  * ================================================================================================= */
 
-add_action( 'template_redirect', 'xrv_single_redirect' );
-function xrv_single_redirect() {
+add_action( 'template_redirect', 'xrvgal_single_redirect' );
+function xrvgal_single_redirect() {
 	if ( ! is_singular( 'xroad_video' ) || is_embed() ) {
 		return; // 2.11.0: an oEmbed iframe always renders the video itself, never a redirect.
 	}
@@ -3315,24 +3492,24 @@ function xrv_single_redirect() {
 	if ( is_preview() && current_user_can( 'edit_post', $pid ) ) {
 		return;
 	}
-	$dest = xrv_dedicated_target( $pid );
+	$dest = xrvgal_dedicated_target( $pid );
 	// A dedicated URL that is this very page (its own permalink, or the address just requested) is ignored:
 	// redirecting to it would loop. That happens once the video base moves to where the dedicated pages lived.
-	if ( '' !== $dest && ! xrv_is_same_url( $dest, xrv_current_request_url() ) && ! xrv_is_same_url( $dest, (string) get_permalink( $pid ) ) ) {
-		$s        = xrv_get_settings();
+	if ( '' !== $dest && ! xrvgal_is_same_url( $dest, xrvgal_current_request_url() ) && ! xrvgal_is_same_url( $dest, (string) get_permalink( $pid ) ) ) {
+		$s        = xrvgal_get_settings();
 		$fallback = ( 302 === (int) $s['dedicated_status'] ) ? 302 : 301; // Settings > Dedicated URL redirect (2.10.0: always 301)
-		$status   = xrv_redirect_status( apply_filters( 'xrv_dedicated_redirect_status', $fallback, $pid ), $fallback );
-		if ( xrv_send_redirect( $dest, $status ) ) {
+		$status   = xrvgal_redirect_status( apply_filters( 'xrvgal_dedicated_redirect_status', $fallback, $pid ), $fallback );
+		if ( xrvgal_send_redirect( $dest, $status ) ) {
 			exit;
 		}
 	}
 	// Watch page turned off (explicit '0'): there is no standalone page for this video, so a direct hit
 	// goes home rather than serving a thin orphan. Default (absent/'1') renders the watch page as normal.
-	// ponytail: 302 to home is the lazy "no page"; return 404 (or 410) from xrv_watch_page_off_status to
+	// ponytail: 302 to home is the lazy "no page"; return 404 (or 410) from xrvgal_watch_page_off_status to
 	// de-index hard instead: that serves the theme's 404 template with that status, no redirect.
-	if ( '0' === (string) get_post_meta( $pid, '_xrv_watch_page', true ) ) {
-		$to     = esc_url_raw( (string) apply_filters( 'xrv_watch_page_off_url', home_url( '/' ), $pid ) );
-		$status = apply_filters( 'xrv_watch_page_off_status', 302, $pid );
+	if ( '0' === (string) get_post_meta( $pid, '_xrvgal_watch_page', true ) ) {
+		$to     = esc_url_raw( (string) apply_filters( 'xrvgal_watch_page_off_url', home_url( '/' ), $pid ) );
+		$status = apply_filters( 'xrvgal_watch_page_off_status', 302, $pid );
 		if ( in_array( (int) $status, array( 404, 410 ), true ) ) {
 			global $wp_query;
 			$wp_query->set_404();
@@ -3340,7 +3517,7 @@ function xrv_single_redirect() {
 			nocache_headers();
 			return;
 		}
-		if ( xrv_send_redirect( '' !== $to ? $to : home_url( '/' ), xrv_redirect_status( $status, 302 ) ) ) {
+		if ( xrvgal_send_redirect( '' !== $to ? $to : home_url( '/' ), xrvgal_redirect_status( $status, 302 ) ) ) {
 			exit;
 		}
 	}
@@ -3348,8 +3525,8 @@ function xrv_single_redirect() {
 
 /* 2.11.0: a video's dedicated URL as a redirect target ('' when none). A site-relative value ("/path/") is
  * resolved with home_url(); a protocol-relative "//host/path" is left alone. */
-function xrv_dedicated_target( $pid ) {
-	$raw = trim( (string) get_post_meta( $pid, '_xrv_dedicated_url', true ) );
+function xrvgal_dedicated_target( $pid ) {
+	$raw = trim( (string) get_post_meta( $pid, '_xrvgal_dedicated_url', true ) );
 	if ( '' === $raw ) {
 		return '';
 	}
@@ -3361,7 +3538,7 @@ function xrv_dedicated_target( $pid ) {
 
 /* 2.11.0: keep a (filtered) redirect status to a real redirect code: 301, 302, 307 or 308. Anything else
  * (a 200, a string, a 404 from an old filter) falls back to $fallback. */
-function xrv_redirect_status( $status, $fallback ) {
+function xrvgal_redirect_status( $status, $fallback ) {
 	$status = is_numeric( $status ) ? (int) $status : 0;
 	return in_array( $status, array( 301, 302, 307, 308 ), true ) ? $status : (int) $fallback;
 }
@@ -3369,7 +3546,7 @@ function xrv_redirect_status( $status, $fallback ) {
 /* 2.11.0: send an XRV redirect. Temporary codes (302 / 307) also send no-cache headers so neither browsers
  * nor page caches keep them; X-Redirect-By names XRV (wp_redirect's third argument, WP 5.1+; older WP
  * ignores the extra argument). Returns false when wp_redirect() refused (empty or filtered-out target). */
-function xrv_send_redirect( $url, $status ) {
+function xrvgal_send_redirect( $url, $status ) {
 	if ( 302 === $status || 307 === $status ) {
 		nocache_headers();
 	}
@@ -3377,7 +3554,7 @@ function xrv_send_redirect( $url, $status ) {
 }
 
 /* 2.11.0: the address of the current request, for comparison only (never output or redirected to). */
-function xrv_current_request_url() {
+function xrvgal_current_request_url() {
 	// phpcs:disable WordPress.Security.ValidatedSanitizedInput -- compared against stored URLs only.
 	$host = isset( $_SERVER['HTTP_HOST'] ) ? (string) wp_unslash( $_SERVER['HTTP_HOST'] ) : (string) wp_parse_url( home_url(), PHP_URL_HOST );
 	$uri  = isset( $_SERVER['REQUEST_URI'] ) ? (string) wp_unslash( $_SERVER['REQUEST_URI'] ) : '/';
@@ -3390,11 +3567,11 @@ function xrv_current_request_url() {
  * arguments in sorted order, and the fragment ignored. A host-less URL is read against home_url(). The
  * path is compared case-insensitively on purpose: WordPress answers a mixed-case slug and then
  * canonical-redirects it, so a case-only difference must count as "same" or the redirect would loop. */
-function xrv_is_same_url( $a, $b ) {
-	$na = xrv_normalize_url( $a );
-	return '' !== $na && xrv_normalize_url( $b ) === $na;
+function xrvgal_is_same_url( $a, $b ) {
+	$na = xrvgal_normalize_url( $a );
+	return '' !== $na && xrvgal_normalize_url( $b ) === $na;
 }
-function xrv_normalize_url( $url ) {
+function xrvgal_normalize_url( $url ) {
 	$url = trim( (string) $url );
 	if ( '' === $url ) {
 		return '';
@@ -3439,7 +3616,7 @@ function xrv_normalize_url( $url ) {
  * ------------------------------------------------------------------------------------------------- */
 
 /** The ID of the published video with this slug, or 0. */
-function xrv_published_video_id( $slug ) {
+function xrvgal_published_video_id( $slug ) {
 	$slug = sanitize_title( (string) $slug );
 	if ( '' === $slug ) {
 		return 0;
@@ -3451,22 +3628,21 @@ function xrv_published_video_id( $slug ) {
 		'numberposts'      => 1,
 		'fields'           => 'ids',
 		'no_found_rows'    => true,
-		'suppress_filters' => true,
 	) );
 	return $ids ? (int) $ids[0] : 0;
 }
 
 /** True while a video has not been handed its own address: its dedicated URL IS that address. */
-function xrv_video_defers( $pid ) {
-	$dest = xrv_dedicated_target( $pid );
-	return '' !== $dest && xrv_is_same_url( $dest, (string) get_permalink( $pid ) );
+function xrvgal_video_defers( $pid ) {
+	$dest = xrvgal_dedicated_target( $pid );
+	return '' !== $dest && xrvgal_is_same_url( $dest, (string) get_permalink( $pid ) );
 }
 
 /**
  * The rules an extra permastruct generates, built the way WP_Rewrite::rewrite_rules() builds them. That
  * method sets $matches = 'matches' first; without it the queries carry "$1" instead of "$matches[1]".
  */
-function xrv_permastruct_rules( $ps ) {
+function xrvgal_permastruct_rules( $ps ) {
 	global $wp_rewrite;
 	if ( ! is_array( $ps ) || ( ! isset( $ps['struct'] ) && ! ( 2 === count( $ps ) && isset( $ps[0] ) ) ) ) {
 		return array();
@@ -3488,7 +3664,7 @@ function xrv_permastruct_rules( $ps ) {
  * keys and XRV's query replaces the other's in the stored rules: the old page's rule no longer exists to fall
  * back to. Regenerate every other permastruct and keep the rules whose key XRV also generates.
  */
-function xrv_shadowed_rules() {
+function xrvgal_shadowed_rules() {
 	global $wp_rewrite;
 	static $memo = array();
 	if ( ! ( $wp_rewrite instanceof WP_Rewrite ) || empty( $wp_rewrite->extra_permastructs['xroad_video'] ) ) {
@@ -3500,12 +3676,12 @@ function xrv_shadowed_rules() {
 		return $memo[ $key ];
 	}
 	$cache = array();
-	$mine = xrv_permastruct_rules( $wp_rewrite->extra_permastructs['xroad_video'] );
+	$mine = xrvgal_permastruct_rules( $wp_rewrite->extra_permastructs['xroad_video'] );
 	foreach ( $wp_rewrite->extra_permastructs as $name => $ps ) {
 		if ( 'xroad_video' === $name ) {
 			continue;
 		}
-		foreach ( xrv_permastruct_rules( $ps ) as $match => $query ) {
+		foreach ( xrvgal_permastruct_rules( $ps ) as $match => $query ) {
 			if ( isset( $mine[ $match ] ) && ! isset( $cache[ $match ] ) && ! preg_match( '/(^|[?&])xroad_video=/', (string) $query ) ) {
 				$cache[ $match ] = $query;
 			}
@@ -3521,7 +3697,7 @@ function xrv_shadowed_rules() {
  * same order, the same verbose page-rule check, the same public query vars with $_POST / $_GET precedence,
  * post-type query vars mapped to post_type + name, and the same post_type and numeric-slug clean-ups.
  */
-function xrv_fallback_query_vars( $wp ) {
+function xrvgal_fallback_query_vars( $wp ) {
 	global $wp_rewrite;
 	if ( ! ( $wp instanceof WP ) || ! ( $wp_rewrite instanceof WP_Rewrite ) || ! $wp_rewrite->using_permalinks() ) {
 		return null;
@@ -3541,7 +3717,7 @@ function xrv_fallback_query_vars( $wp ) {
 	}
 	// Rules XRV overwrote come first: they held these addresses before XRV's identical rules replaced them.
 	$cands = array();
-	foreach ( xrv_shadowed_rules() as $match => $query ) {
+	foreach ( xrvgal_shadowed_rules() as $match => $query ) {
 		$cands[] = array( $match, $query, true );
 	}
 	foreach ( (array) $rules as $match => $query ) {
@@ -3627,7 +3803,7 @@ function xrv_fallback_query_vars( $wp ) {
 }
 
 /** Does a set of query vars find anything (the page that lives at the address today)? */
-function xrv_query_has_content( $vars ) {
+function xrvgal_query_has_content( $vars ) {
 	$q = new WP_Query( array_merge( (array) $vars, array( 'fields' => 'ids', 'no_found_rows' => true ) ) );
 	return $q->have_posts();
 }
@@ -3636,10 +3812,10 @@ function xrv_query_has_content( $vars ) {
  * The step-aside itself, on the main request: when XRV's rule matched an address whose video is not
  * published, or not handed over yet, and other content lives there, WordPress serves that content.
  * `?preview=true` always shows the XRV page, so editors can check a video before handing it over.
- * The xrv_handover_query_vars filter can veto per request.
+ * The xrvgal_handover_query_vars filter can veto per request.
  */
-add_filter( 'request', 'xrv_request_handover', 1 );
-function xrv_request_handover( $qv ) {
+add_filter( 'request', 'xrvgal_request_handover', 1 );
+function xrvgal_request_handover( $qv ) {
 	global $wp;
 	if ( is_admin() || empty( $qv['xroad_video'] ) || ! empty( $qv['preview'] ) ) {
 		return $qv;
@@ -3647,42 +3823,42 @@ function xrv_request_handover( $qv ) {
 	if ( ! ( $wp instanceof WP ) || false === strpos( (string) $wp->matched_query, 'xroad_video=' ) ) {
 		return $qv; // only addresses XRV's rewrite rules claimed (not ?xroad_video= query strings)
 	}
-	$pid = xrv_published_video_id( is_array( $qv['xroad_video'] ) ? '' : $qv['xroad_video'] );
-	if ( $pid && ! xrv_video_defers( $pid ) ) {
+	$pid = xrvgal_published_video_id( is_array( $qv['xroad_video'] ) ? '' : $qv['xroad_video'] );
+	if ( $pid && ! xrvgal_video_defers( $pid ) ) {
 		return $qv; // handed over: XRV owns this address
 	}
-	$alt = xrv_fallback_query_vars( $wp );
-	if ( null === $alt || ! xrv_query_has_content( $alt ) ) {
+	$alt = xrvgal_fallback_query_vars( $wp );
+	if ( null === $alt || ! xrvgal_query_has_content( $alt ) ) {
 		return $qv; // nothing else lives here: XRV (or its 404 for an unpublished video) stands
 	}
-	return (array) apply_filters( 'xrv_handover_query_vars', $alt, $qv, $pid );
+	return (array) apply_filters( 'xrvgal_handover_query_vars', $alt, $qv, $pid );
 }
 
 /**
  * Who serves a video's own address right now, for the editor, Settings and `wp xrv list`:
  * array( 'state' => xrv | old | redirect | home | draft, 'url' => its own address, 'to' => redirect target ).
  */
-function xrv_address_state( $pid ) {
+function xrvgal_address_state( $pid ) {
 	$post = get_post( $pid );
 	$own  = (string) get_permalink( $pid );
 	if ( ! $post || 'publish' !== $post->post_status ) {
 		return array( 'state' => 'draft', 'url' => $own, 'to' => '' );
 	}
-	$dest = xrv_dedicated_target( $pid );
-	if ( '' !== $dest && ! xrv_is_same_url( $dest, $own ) ) {
+	$dest = xrvgal_dedicated_target( $pid );
+	if ( '' !== $dest && ! xrvgal_is_same_url( $dest, $own ) ) {
 		return array( 'state' => 'redirect', 'url' => $own, 'to' => $dest );
 	}
-	if ( '' !== $dest && xrv_address_has_other_content( $own ) ) {
+	if ( '' !== $dest && xrvgal_address_has_other_content( $own ) ) {
 		return array( 'state' => 'old', 'url' => $own, 'to' => '' );
 	}
-	if ( '0' === (string) get_post_meta( $pid, '_xrv_watch_page', true ) ) {
+	if ( '0' === (string) get_post_meta( $pid, '_xrvgal_watch_page', true ) ) {
 		return array( 'state' => 'home', 'url' => $own, 'to' => home_url( '/' ) );
 	}
 	return array( 'state' => 'xrv', 'url' => $own, 'to' => '' );
 }
 
 /** Would anything other than XRV answer at this site-internal address? (Matches it against the rewrite rules.) */
-function xrv_address_has_other_content( $url ) {
+function xrvgal_address_has_other_content( $url ) {
 	$path = trim( (string) wp_parse_url( $url, PHP_URL_PATH ), '/' );
 	$home = trim( (string) wp_parse_url( home_url(), PHP_URL_PATH ), '/' );
 	if ( '' !== $home && 0 === strpos( $path . '/', $home . '/' ) ) {
@@ -3699,89 +3875,89 @@ function xrv_address_has_other_content( $url ) {
 	$saved_post = $_POST; // phpcs:ignore WordPress.Security.NonceVerification
 	$_GET  = array();
 	$_POST = array();
-	$alt   = xrv_fallback_query_vars( $probe );
+	$alt   = xrvgal_fallback_query_vars( $probe );
 	$_GET  = $saved_get;
 	$_POST = $saved_post;
-	return null !== $alt && xrv_query_has_content( $alt );
+	return null !== $alt && xrvgal_query_has_content( $alt );
 }
 
 /* 2.11.0: priority 20, AFTER do_shortcode (11). At the default priority the facade ran first and
  * do_shortcode then executed any [video src=…] typed into a description: it could load a third party
  * before the click and corrupted the JSON-LD. The watch page passes its own display settings
  * (watch_meta / watch_desc); [xroad-video] embeds keep the plain defaults. */
-add_filter( 'the_content', 'xrv_single_content', 20 );
+add_filter( 'the_content', 'xrvgal_single_content', 20 );
 
 /* 2.16.0 (video_sitemap): one entry per published video that has its own page. Answered from parse_request,
  * so it needs no rewrite rule and no permalink flush. Not served while the site asks search engines to stay
  * away. The thumbnail and player addresses are read by search engines, never by a visitor's browser. */
-function xrv_video_sitemap_url() {
-	return get_option( 'permalink_structure' ) ? home_url( '/xrv-video-sitemap.xml' ) : home_url( '/?xrv_video_sitemap=1' );
+function xrvgal_video_sitemap_url() {
+	return get_option( 'permalink_structure' ) ? home_url( '/xrv-video-sitemap.xml' ) : home_url( '/?xrvgal_video_sitemap=1' );
 }
-function xrv_video_sitemap_on() {
-	$s = xrv_get_settings();
+function xrvgal_video_sitemap_on() {
+	$s = xrvgal_get_settings();
 	return ! empty( $s['video_sitemap'] ) && '0' !== (string) get_option( 'blog_public' );
 }
-add_filter( 'robots_txt', 'xrv_video_sitemap_robots', 20, 2 );
-function xrv_video_sitemap_robots( $txt, $public ) {
-	return ( $public && xrv_video_sitemap_on() ) ? rtrim( (string) $txt ) . "\n\nSitemap: " . esc_url_raw( xrv_video_sitemap_url() ) . "\n" : $txt;
+add_filter( 'robots_txt', 'xrvgal_video_sitemap_robots', 20, 2 );
+function xrvgal_video_sitemap_robots( $txt, $public ) {
+	return ( $public && xrvgal_video_sitemap_on() ) ? rtrim( (string) $txt ) . "\n\nSitemap: " . esc_url_raw( xrvgal_video_sitemap_url() ) . "\n" : $txt;
 }
-add_action( 'parse_request', 'xrv_video_sitemap_serve' );
-function xrv_video_sitemap_serve( $wp ) {
+add_action( 'parse_request', 'xrvgal_video_sitemap_serve' );
+function xrvgal_video_sitemap_serve( $wp ) {
 	$asked = 'xrv-video-sitemap.xml' === $wp->request
-		|| isset( $_GET['xrv_video_sitemap'] ); // phpcs:ignore WordPress.Security.NonceVerification -- public, read-only
-	if ( ! $asked || ! xrv_video_sitemap_on() ) { return; }
+		|| isset( $_GET['xrvgal_video_sitemap'] ); // phpcs:ignore WordPress.Security.NonceVerification -- public, read-only
+	if ( ! $asked || ! xrvgal_video_sitemap_on() ) { return; }
 	status_header( 200 );
 	header( 'Content-Type: application/xml; charset=UTF-8' );
 	header( 'X-Robots-Tag: noindex, follow' );
-	echo xrv_video_sitemap_xml(); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_xml_el
+	echo xrvgal_video_sitemap_xml(); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrvgal_xml_el
 	exit;
 }
-function xrv_xml_el( $tag, $text ) {
+function xrvgal_xml_el( $tag, $text ) {
 	// XML 1.0 forbids most control characters even when escaped.
 	$text = preg_replace( '/[^\x{9}\x{A}\x{D}\x{20}-\x{D7FF}\x{E000}-\x{FFFD}\x{10000}-\x{10FFFF}]/u', '', html_entity_decode( (string) $text, ENT_QUOTES, 'UTF-8' ) );
 	return '<' . $tag . '>' . htmlspecialchars( (string) $text, ENT_QUOTES | ENT_XML1, 'UTF-8' ) . '</' . $tag . '>';
 }
-function xrv_video_sitemap_xml() {
+function xrvgal_video_sitemap_xml() {
 	// ponytail: one file, newest 5,000 videos; the format allows 50,000 URLs, so split only if a library outgrows it.
 	$posts = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'publish', 'has_password' => false, 'numberposts' => 5000, 'orderby' => 'date ID', 'order' => 'DESC' ) );
 	$out   = '<?xml version="1.0" encoding="UTF-8"?>' . "\n" . '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:video="http://www.google.com/schemas/sitemap-video/1.1">' . "\n";
 	foreach ( $posts as $p ) {
 		$pid   = (int) $p->ID;
-		$vid   = (string) get_post_meta( $pid, '_xrv_video_id', true );
-		$state = '' !== $vid ? xrv_address_state( $pid ) : array( 'state' => '' );
+		$vid   = (string) get_post_meta( $pid, '_xrvgal_video_id', true );
+		$state = '' !== $vid ? xrvgal_address_state( $pid ) : array( 'state' => '' );
 		if ( 'xrv' !== $state['state'] ) { continue; } // redirected, switched off, or another page's address
 		// A page the SEO plugin keeps out of the index does not belong in a sitemap.
 		$rm = get_post_meta( $pid, 'rank_math_robots', true );
 		if ( '1' === (string) get_post_meta( $pid, '_yoast_wpseo_meta-robots-noindex', true ) || ( is_array( $rm ) && in_array( 'noindex', $rm, true ) ) ) { continue; }
 
-		$provider = (string) get_post_meta( $pid, '_xrv_provider', true );
+		$provider = (string) get_post_meta( $pid, '_xrvgal_provider', true );
 		$provider = '' !== $provider ? $provider : 'youtube';
-		$source   = (string) get_post_meta( $pid, '_xrv_source_url', true );
-		$poster   = xrv_local_poster_url( $pid, (int) get_post_meta( $pid, '_xrv_local_thumb_id', true ) );
-		$poster   = '' !== $poster ? $poster : xrv_remote_thumb_url( $vid, $provider );
+		$source   = (string) get_post_meta( $pid, '_xrvgal_source_url', true );
+		$poster   = xrvgal_local_poster_url( $pid, (int) get_post_meta( $pid, '_xrvgal_local_thumb_id', true ) );
+		$poster   = '' !== $poster ? $poster : xrvgal_remote_thumb_url( $vid, $provider );
 		if ( '' === $poster ) { continue; } // the thumbnail is a required tag
 		$title = get_the_title( $pid );
-		$desc  = trim( wp_strip_all_tags( (string) get_post_meta( $pid, '_xrv_description', true ) ) );
-		$secs  = xrv_iso_to_seconds( (string) get_post_meta( $pid, '_xrv_duration_iso', true ) );
+		$desc  = trim( wp_strip_all_tags( (string) get_post_meta( $pid, '_xrvgal_description', true ) ) );
+		$secs  = xrvgal_iso_to_seconds( (string) get_post_meta( $pid, '_xrvgal_duration_iso', true ) );
 
-		$video  = xrv_xml_el( 'video:thumbnail_loc', $poster ) . xrv_xml_el( 'video:title', $title );
-		$video .= xrv_xml_el( 'video:description', mb_substr( '' !== $desc ? $desc : $title, 0, 2048 ) );
+		$video  = xrvgal_xml_el( 'video:thumbnail_loc', $poster ) . xrvgal_xml_el( 'video:title', $title );
+		$video .= xrvgal_xml_el( 'video:description', mb_substr( '' !== $desc ? $desc : $title, 0, 2048 ) );
 		$video .= 'file' === $provider
-			? xrv_xml_el( 'video:content_loc', '' !== $source ? $source : $vid )
-			: xrv_xml_el( 'video:player_loc', xrv_embed_url( $vid, $provider, (string) get_post_meta( $pid, '_xrv_video_hash', true ) ) );
-		if ( $secs >= 1 && $secs <= 28800 ) { $video .= xrv_xml_el( 'video:duration', $secs ); }
-		$video .= xrv_xml_el( 'video:publication_date', xrv_video_ymd( $pid ) );
-		$out   .= '<url>' . xrv_xml_el( 'loc', get_permalink( $pid ) ) . '<video:video>' . $video . "</video:video></url>\n";
+			? xrvgal_xml_el( 'video:content_loc', '' !== $source ? $source : $vid )
+			: xrvgal_xml_el( 'video:player_loc', xrvgal_embed_url( $vid, $provider, (string) get_post_meta( $pid, '_xrvgal_video_hash', true ) ) );
+		if ( $secs >= 1 && $secs <= 28800 ) { $video .= xrvgal_xml_el( 'video:duration', $secs ); }
+		$video .= xrvgal_xml_el( 'video:publication_date', xrvgal_video_ymd( $pid ) );
+		$out   .= '<url>' . xrvgal_xml_el( 'loc', get_permalink( $pid ) ) . '<video:video>' . $video . "</video:video></url>\n";
 	}
 	return $out . '</urlset>';
 }
 
-function xrv_single_content( $content ) {
+function xrvgal_single_content( $content ) {
 	if ( ! is_singular( 'xroad_video' ) || ! in_the_loop() || ! is_main_query() ) {
 		return $content;
 	}
-	$s = xrv_get_settings();
-	return xrv_render_single( get_the_ID(), 'inline', array( 'meta' => $s['watch_meta'], 'desc' => $s['watch_desc'], 'watch' => true ) ) . $content;
+	$s = xrvgal_get_settings();
+	return xrvgal_render_single( get_the_ID(), 'inline', array( 'meta' => $s['watch_meta'], 'desc' => $s['watch_desc'], 'watch' => true ) ) . $content;
 }
 
 /**
@@ -3791,45 +3967,45 @@ function xrv_single_content( $content ) {
  * LCP image). [xroad-video] embeds call this without $args and keep the 2.10.0 output. The root now carries
  * the site's consent, preconnect and display settings, like a gallery root.
  */
-function xrv_render_single( $post_id, $playback = 'inline', $args = array() ) {
+function xrvgal_render_single( $post_id, $playback = 'inline', $args = array() ) {
 	$args     = array_merge( array( 'meta' => 'full', 'desc' => 'plain', 'watch' => false ), (array) $args );
 	$playback = ( 'lightbox' === $playback ) ? 'lightbox' : 'inline';
-	$provider = (string) get_post_meta( $post_id, '_xrv_provider', true );
+	$provider = (string) get_post_meta( $post_id, '_xrvgal_provider', true );
 	$provider = $provider !== '' ? $provider : 'youtube';
-	$vid      = (string) get_post_meta( $post_id, '_xrv_video_id', true );
+	$vid      = (string) get_post_meta( $post_id, '_xrvgal_video_id', true );
 	if ( $vid === '' ) {
 		return ''; // nothing to render; leave the post body as-is.
 	}
 
-	$o = xrv_display_opts( array_merge( xrv_get_settings(), array( 'playback' => $playback ) ) );
+	$o = xrvgal_display_opts( array_merge( xrvgal_get_settings(), array( 'playback' => $playback ) ) );
 	$o['desc_chars'] = 0; // a video's own page (or an embed) always shows the whole description
 	$o['desc_mode']  = ( 'rich' === $args['desc'] ) ? 'rich' : 'plain';
 	$meta = in_array( $args['meta'], array( 'full', 'compact', 'title' ), true ) ? $args['meta'] : 'full';
 
-	$dur_iso  = (string) get_post_meta( $post_id, '_xrv_duration_iso', true );
-	$upload   = xrv_video_ymd( $post_id );
-	$thumb_id = (int) get_post_meta( $post_id, '_xrv_local_thumb_id', true );
-	$poster_ss = xrv_poster_srcset( xrv_effective_thumb_id( $post_id, $thumb_id ) );
+	$dur_iso  = (string) get_post_meta( $post_id, '_xrvgal_duration_iso', true );
+	$upload   = xrvgal_video_ymd( $post_id );
+	$thumb_id = (int) get_post_meta( $post_id, '_xrvgal_local_thumb_id', true );
+	$poster_ss = xrvgal_poster_srcset( xrvgal_effective_thumb_id( $post_id, $thumb_id ) );
 
-	$series   = wp_get_post_terms( $post_id, 'xrv_series', array( 'fields' => 'slugs' ) );
-	$audience = wp_get_post_terms( $post_id, 'xrv_audience', array( 'fields' => 'slugs' ) );
-	$topic    = wp_get_post_terms( $post_id, 'xrv_topic', array( 'fields' => 'slugs' ) );
+	$series   = wp_get_post_terms( $post_id, 'xrvgal_series', array( 'fields' => 'slugs' ) );
+	$audience = wp_get_post_terms( $post_id, 'xrvgal_audience', array( 'fields' => 'slugs' ) );
+	$topic    = wp_get_post_terms( $post_id, 'xrvgal_topic', array( 'fields' => 'slugs' ) );
 
 	$r = array(
 		'id'         => $post_id,
 		'title'      => get_the_title( $post_id ),
 		'provider'   => $provider,
 		'vid'        => $vid,
-		'hash'       => (string) get_post_meta( $post_id, '_xrv_video_hash', true ),
-		'source_url' => (string) get_post_meta( $post_id, '_xrv_source_url', true ),
-		'desc'       => (string) get_post_meta( $post_id, '_xrv_description', true ),
+		'hash'       => (string) get_post_meta( $post_id, '_xrvgal_video_hash', true ),
+		'source_url' => (string) get_post_meta( $post_id, '_xrvgal_source_url', true ),
+		'desc'       => (string) get_post_meta( $post_id, '_xrvgal_description', true ),
 		'dedicated'  => '', // on its own page there is nowhere else to link out to.
 		'dur_iso'    => $dur_iso,
-		'dur_clock'  => xrv_iso_to_clock( $dur_iso ),
+		'dur_clock'  => xrvgal_iso_to_clock( $dur_iso ),
 		'upload'     => $upload,
 		'ymd'        => $upload,
-		'poster'     => xrv_local_poster_url( $post_id, $thumb_id ),
-		'poster_mobile' => xrv_mobile_poster_url( $post_id ),
+		'poster'     => xrvgal_local_poster_url( $post_id, $thumb_id ),
+		'poster_mobile' => xrvgal_mobile_poster_url( $post_id ),
 		'poster_srcset' => $poster_ss['srcset'],
 		'poster_sizes'  => $poster_ss['sizes'],
 		'series'     => is_wp_error( $series ) ? array() : $series,
@@ -3837,27 +4013,27 @@ function xrv_render_single( $post_id, $playback = 'inline', $args = array() ) {
 		'topic'      => is_wp_error( $topic ) ? array() : $topic,
 		'date_key'   => $upload !== '' ? (int) str_replace( '-', '', $upload ) : 0,
 		'search'     => '',
-		'is_short'   => xrv_is_short( $post_id ),
+		'is_short'   => xrvgal_is_short( $post_id ),
 	);
 
 	ob_start();
 	?>
-<div<?php echo xrv_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_root_attrs ?>>
-	<?php echo xrv_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
+<div<?php echo xrvgal_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrvgal_root_attrs ?>>
+	<?php echo xrvgal_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
 	<div class="xrv-grid" style="column-count:1">
-		<?php echo xrv_render_card( $r, $meta, ! empty( $args['watch'] ), array( 'title_play' => false, 'watch_button' => false ) + $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
+		<?php echo xrvgal_render_card( $r, $meta, ! empty( $args['watch'] ), array( 'title_play' => false, 'watch_button' => false ) + $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 	</div>
 	<?php
 	if ( ! empty( $args['watch'] ) ) { // a video's own page only
-		$settings = xrv_get_settings();
-		echo xrv_cta_html( $o ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in the helper
-		if ( ! empty( $settings['watch_chapters'] ) ) { echo xrv_chapters_html( $post_id, $provider ); } // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in the helper
+		$settings = xrvgal_get_settings();
+		echo xrvgal_cta_html( $o ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in the helper
+		if ( ! empty( $settings['watch_chapters'] ) ) { echo xrvgal_chapters_html( $post_id, $provider ); } // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in the helper
 	}
 	?>
-	<?php echo xrv_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
+	<?php echo xrvgal_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
 </div>
 	<?php
-	echo xrv_single_video_schema( $post_id ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON-LD, hex-encoded in the helper. standalone rich VideoObject (not the CollectionPage wrapper)
+	echo xrvgal_single_video_schema( $post_id ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- JSON-LD, hex-encoded in the helper. standalone rich VideoObject (not the CollectionPage wrapper)
 	return ob_get_clean();
 }
 
@@ -3870,27 +4046,27 @@ function xrv_render_single( $post_id, $playback = 'inline', $args = array() ) {
  * ponytail: sideload lazily on first render, locked + cached forever; move to a cron/async resolver only
  * if a tenant embeds high-traffic ad-hoc URLs.
  */
-function xrv_adhoc_thumb_id( $provider, $id, $source_url ) {
+function xrvgal_adhoc_thumb_id( $provider, $id, $source_url ) {
 	$key = $provider . ':' . $id;
-	$map = (array) get_option( 'xrv_adhoc_thumbs', array() );
+	$map = (array) get_option( 'xrvgal_adhoc_thumbs', array() );
 	if ( ! empty( $map[ $key ] ) && wp_get_attachment_image_url( (int) $map[ $key ], 'large' ) ) {
 		return (int) $map[ $key ];
 	}
-	$lock = 'xrv_adhoc_' . md5( $key );
+	$lock = 'xrvgal_adhoc_' . md5( $key );
 	if ( get_transient( $lock ) ) { return 0; } // a sideload is already in flight; placeholder this render
 	set_transient( $lock, 1, MINUTE_IN_SECONDS );
 
 	if ( 'youtube' === $provider ) {
-		$cands = xrv_thumb_candidates( $id, 'youtube', false !== strpos( (string) $source_url, '/shorts/' ) );
+		$cands = xrvgal_thumb_candidates( $id, 'youtube', false !== strpos( (string) $source_url, '/shorts/' ) );
 	} else {
-		$oembed = xrv_fetch_oembed( $source_url, $provider ); // every non-YouTube host's poster = its oEmbed thumbnail_url
+		$oembed = xrvgal_fetch_oembed( $source_url, $provider ); // every non-YouTube host's poster = its oEmbed thumbnail_url
 		$cands  = ! empty( $oembed['thumbnail_url'] ) ? array( $oembed['thumbnail_url'] ) : array();
 	}
-	$att = $cands ? xrv_sideload_thumbnail( 0, $id, $provider, $cands ) : new WP_Error( 'xrv', 'no candidate' );
+	$att = $cands ? xrvgal_sideload_thumbnail( 0, $id, $provider, $cands ) : new WP_Error( 'xrv', 'no candidate' );
 	delete_transient( $lock );
 	if ( is_wp_error( $att ) ) { return 0; }
 	$map[ $key ] = (int) $att;
-	update_option( 'xrv_adhoc_thumbs', $map, false );
+	update_option( 'xrvgal_adhoc_thumbs', $map, false );
 	return (int) $att;
 }
 
@@ -3901,11 +4077,11 @@ function xrv_adhoc_thumb_id( $provider, $id, $source_url ) {
  * sideloaded-and-cached local image, else the neutral placeholder. No JSON-LD (the host page owns its own
  * schema); use a curated CPT video for an SEO-first page.
  */
-function xrv_render_single_url( $url, $playback = 'inline', $poster_attr = '', $title = '' ) {
-	$provider = xrv_detect_provider( $url );
+function xrvgal_render_single_url( $url, $playback = 'inline', $poster_attr = '', $title = '' ) {
+	$provider = xrvgal_detect_provider( $url );
 	if ( '' === $provider ) { $provider = 'youtube'; }
-	$id   = xrv_extract_video_id( $url, $provider );
-	$hash = xrv_extract_video_hash( $url, $provider );
+	$id   = xrvgal_extract_video_id( $url, $provider );
+	$hash = xrvgal_extract_video_hash( $url, $provider );
 	if ( '' === $id ) {
 		return current_user_can( 'edit_posts' )
 			? '<span style="display:inline-block;padding:8px 12px;border:1px dashed #f3d199;background:#fff8ef;border-radius:6px;font-size:13px;color:#7a4f00"><code>[xroad-video]</code> could not read a video ID from that <code>url</code>. Paste a full watch/share link (for TikTok use the <code>@user/video/&hellip;</code> link, not a <code>vm.tiktok.com</code> short link).</span>'
@@ -3919,9 +4095,9 @@ function xrv_render_single_url( $url, $playback = 'inline', $poster_attr = '', $
 		$thumb_id = is_numeric( $poster_attr ) ? (int) $poster_attr : (int) attachment_url_to_postid( $poster_attr );
 	}
 	if ( ! $thumb_id ) {
-		$thumb_id = xrv_adhoc_thumb_id( $provider, $id, $url );
+		$thumb_id = xrvgal_adhoc_thumb_id( $provider, $id, $url );
 	}
-	$poster_ss = xrv_poster_srcset( $thumb_id );
+	$poster_ss = xrvgal_poster_srcset( $thumb_id );
 
 	$r = array(
 		'id'         => 0,
@@ -3948,16 +4124,16 @@ function xrv_render_single_url( $url, $playback = 'inline', $poster_attr = '', $
 	);
 
 	// 2.11.0: the same root attributes as a gallery (consent mode, preconnect, display settings).
-	$o = xrv_display_opts( array_merge( xrv_get_settings(), array( 'playback' => ( 'lightbox' === $playback ? 'lightbox' : 'inline' ) ) ) );
+	$o = xrvgal_display_opts( array_merge( xrvgal_get_settings(), array( 'playback' => ( 'lightbox' === $playback ? 'lightbox' : 'inline' ) ) ) );
 
 	ob_start();
 	?>
-<div<?php echo xrv_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrv_root_attrs ?>>
-	<?php echo xrv_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
+<div<?php echo xrvgal_root_attrs( $o, array( 'xrv--single' ) ); // phpcs:ignore WordPress.Security.EscapeOutput -- escaped in xrvgal_root_attrs ?>>
+	<?php echo xrvgal_head_assets_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static CSS and icons built by the plugin ?>
 	<div class="xrv-grid" style="column-count:1">
-		<?php echo xrv_render_card( $r, 'full', false, array( 'title_play' => false, 'watch_button' => false ) + $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
+		<?php echo xrvgal_render_card( $r, 'full', false, array( 'title_play' => false, 'watch_button' => false ) + $o ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- escaped in the helper ?>
 	</div>
-	<?php echo xrv_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
+	<?php echo xrvgal_footer_js_once(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS built by the plugin ?>
 </div>
 	<?php
 	return ob_get_clean();
@@ -3968,15 +4144,17 @@ function xrv_render_single_url( $url, $playback = 'inline', $poster_attr = '', $
  *     featured image above our facade. We never want either on these curated video pages, so hide them
  *     with a small scoped style (only on single xroad_video; harmless everywhere else). Filterable.
  * ------------------------------------------------------------------------------------------------- */
-add_action( 'wp_head', 'xrv_single_chrome_css' );
-function xrv_single_chrome_css() {
+add_action( 'wp_enqueue_scripts', 'xrvgal_single_chrome_css' );
+function xrvgal_single_chrome_css() {
 	if ( ! is_singular( 'xroad_video' ) ) {
 		return;
 	}
 	$css = 'body.single-xroad_video .post-meta{display:none!important}'
 		. 'body.single-xroad_video .et_post_meta_wrapper img,body.single-xroad_video .entry-content > .wp-post-image,body.single-xroad_video .post-thumbnail{display:none!important}';
-	$css = apply_filters( 'xrv_single_chrome_css', $css );
-	echo '<style id="xrv-single-chrome">' . $css . '</style>'; // phpcs:ignore -- static, controlled CSS
+	$css = apply_filters( 'xrvgal_single_chrome_css', $css );
+	wp_register_style( 'xrvgal-single', false, array(), XRVGAL_VERSION );
+	wp_add_inline_style( 'xrvgal-single', $css );
+	wp_enqueue_style( 'xrvgal-single' );
 }
 
 /* =================================================================================================
@@ -3989,18 +4167,18 @@ function xrv_single_chrome_css() {
 
 /* =================================================================================================
  * 9h. COLLECTION EDITOR  (2.9.0 — build a hand-picked, placeable gallery)
- *     The admin UI for an xrv_collection: pick and order videos, choose a layout, copy the shortcode.
+ *     The admin UI for an xrvgal_collection: pick and order videos, choose a layout, copy the shortcode.
  *     Dependency-free vanilla JS over a JSON list of the library — no wp.media, no build step.
  * ================================================================================================= */
 
-add_action( 'add_meta_boxes_xrv_collection', 'xrvc_add_meta_boxes' );
-function xrvc_add_meta_boxes() {
-	add_meta_box( 'xrvc_build', 'Build this collection', 'xrvc_render_build_box', 'xrv_collection', 'normal', 'high' );
+add_action( 'add_meta_boxes_xrvgal_collection', 'xrvgal_c_add_meta_boxes' );
+function xrvgal_c_add_meta_boxes() {
+	add_meta_box( 'xrvgal_c_build', 'Build this collection', 'xrvgal_c_render_build_box', 'xrvgal_collection', 'normal', 'high' );
 }
 
 /* The library the picker draws from: every video (any status) as {id,title,thumb}. Capped so a very large
  * library can't bloat the editor page; the cap is surfaced in the UI when hit. */
-function xrvc_library_for_picker() {
+function xrvgal_c_library_for_picker() {
 	$q = new WP_Query( array(
 		'post_type'      => 'xroad_video',
 		'post_status'    => array( 'publish', 'future', 'draft', 'pending', 'private' ),
@@ -4011,26 +4189,25 @@ function xrvc_library_for_picker() {
 	) );
 	$out = array();
 	foreach ( $q->posts as $p ) {
-		$tid   = xrv_effective_thumb_id( $p->ID );
+		$tid   = xrvgal_effective_thumb_id( $p->ID );
 		$thumb = $tid ? wp_get_attachment_image_url( $tid, 'thumbnail' ) : '';
 		$out[] = array( 'id' => $p->ID, 'title' => get_the_title( $p->ID ), 'thumb' => $thumb ? $thumb : '' );
 	}
 	return $out;
 }
 
-function xrvc_render_build_box( $post ) {
-	wp_nonce_field( 'xrvc_save_meta', 'xrvc_meta_nonce' );
-	echo xrv_admin_css(); // phpcs:ignore WordPress.Security.EscapeOutput -- shared admin brand CSS (prints once/request)
+function xrvgal_c_render_build_box( $post ) {
+	wp_nonce_field( 'xrvgal_c_save_meta', 'xrvgal_c_meta_nonce' );
 
-	$ids    = (string) get_post_meta( $post->ID, '_xrvc_video_ids', true );
-	$layout = (string) get_post_meta( $post->ID, '_xrvc_layout', true );
-	$orderby = (string) get_post_meta( $post->ID, '_xrvc_orderby', true ); // 2.11.0
-	$lib    = xrvc_library_for_picker();
+	$ids    = (string) get_post_meta( $post->ID, '_xrvgal_c_video_ids', true );
+	$layout = (string) get_post_meta( $post->ID, '_xrvgal_c_layout', true );
+	$orderby = (string) get_post_meta( $post->ID, '_xrvgal_c_orderby', true ); // 2.11.0
+	$lib    = xrvgal_c_library_for_picker();
 	$capped = count( $lib ) >= 500;
 	$slug   = (string) $post->post_name;
 
 	echo '<div class="xrv-admin xrv-metabox xrvc-build">';
-	echo '<input type="hidden" id="_xrvc_video_ids" name="_xrvc_video_ids" value="' . esc_attr( $ids ) . '">';
+	echo '<input type="hidden" id="_xrvgal_c_video_ids" name="_xrvgal_c_video_ids" value="' . esc_attr( $ids ) . '">';
 
 	if ( ! $lib ) {
 		echo '<p class="xrvc-empty">No videos in the library yet. Add videos under <strong>XRV Video &rarr; Add</strong>, then build a collection.</p>';
@@ -4042,14 +4219,14 @@ function xrvc_render_build_box( $post ) {
 	}
 
 	// Layout — the one display choice intrinsic to a collection; everything else is set on the shortcode/block at the placement site.
-	echo '<p style="margin:14px 0 0"><label for="_xrvc_layout" style="font-weight:600;display:block;margin-bottom:4px">Layout</label><select id="_xrvc_layout" name="_xrvc_layout">';
+	echo '<p style="margin:14px 0 0"><label for="_xrvgal_c_layout" style="font-weight:600;display:block;margin-bottom:4px">Layout</label><select id="_xrvgal_c_layout" name="_xrvgal_c_layout">';
 	foreach ( array( '' => 'Site default (grid)', 'grid' => 'Grid', 'carousel' => 'Carousel (featured row)', 'library' => 'Library (featured + grid)' ) as $v => $l ) {
 		echo '<option value="' . esc_attr( $v ) . '"' . selected( $layout, $v, false ) . '>' . esc_html( $l ) . '</option>';
 	}
 	echo '</select></p>';
 
 	// 2.11.0: Order. Curated = the hand-picked order above; Newest / Oldest / Title re-sort the same videos.
-	echo '<p style="margin:14px 0 0"><label for="_xrvc_orderby" style="font-weight:600;display:block;margin-bottom:4px">' . esc_html__( 'Order', 'xrv-video-gallery' ) . '</label><select id="_xrvc_orderby" name="_xrvc_orderby">';
+	echo '<p style="margin:14px 0 0"><label for="_xrvgal_c_orderby" style="font-weight:600;display:block;margin-bottom:4px">' . esc_html__( 'Order', 'xrv-video-gallery' ) . '</label><select id="_xrvgal_c_orderby" name="_xrvgal_c_orderby">';
 	foreach ( array( '' => __( 'Site default', 'xrv-video-gallery' ), 'curated' => __( 'Curated (the order above)', 'xrv-video-gallery' ), 'newest' => __( 'Newest first', 'xrv-video-gallery' ), 'oldest' => __( 'Oldest first', 'xrv-video-gallery' ), 'title' => __( 'Title (A to Z)', 'xrv-video-gallery' ) ) as $v => $l ) {
 		echo '<option value="' . esc_attr( $v ) . '"' . selected( $orderby, $v, false ) . '>' . esc_html( $l ) . '</option>';
 	}
@@ -4064,14 +4241,11 @@ function xrvc_render_build_box( $post ) {
 
 	echo '</div>'; // .xrvc-build
 
-	echo xrvc_build_styles(); // phpcs:ignore WordPress.Security.EscapeOutput -- static CSS
-	echo '<script>window.XRVC_LIB=' . wp_json_encode( $lib, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP ) . ';</script>'; // phpcs:ignore WordPress.Security.EscapeOutput -- wp_json_encode w/ HEX flags is script-safe
-	echo xrvc_build_js(); // phpcs:ignore WordPress.Security.EscapeOutput -- static NOWDOC script
+	wp_add_inline_script( 'xrvgal-admin-ui', 'window.xrvgalLibrary=' . wp_json_encode( $lib, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP ) . ';', 'before' );
 }
 
-function xrvc_build_styles() {
+function xrvgal_c_build_styles() {
 	return <<<'CSS'
-<style id="xrvc-build-css">
 .xrvc-build .xrvc-col-h{font-weight:700;color:var(--xr-deep);margin:0 0 6px;font-size:13px}
 .xrvc-build .xrvc-pill{display:inline-block;min-width:20px;text-align:center;background:var(--xr-light);color:var(--xr-purple);border-radius:10px;padding:0 7px;font-size:12px;margin-left:4px}
 .xrvc-build .xrvc-cols{display:grid;grid-template-columns:1fr 1fr;gap:18px}
@@ -4087,18 +4261,16 @@ function xrvc_build_styles() {
 .xrvc-build .xrvc-empty,.xrvc-build .xrvc-hint{color:#787c82;font-size:12px;margin:6px 0 0}
 .xrvc-build .xrvc-search{margin:0 0 8px}
 .xrvc-build .xrvc-lib .xrvc-row{cursor:default}
-</style>
 CSS;
 }
 
-function xrvc_build_js() {
+function xrvgal_c_build_js() {
 	return <<<'JS'
-<script>
 (function(){
-	var LIB = window.XRVC_LIB || [];
+	var LIB = window.xrvgalLibrary || [];
 	var byId = {}; LIB.forEach(function(v){ byId[v.id] = v; });
 	function el(id){ return document.getElementById(id); }
-	var hidden = el('_xrvc_video_ids');
+	var hidden = el('_xrvgal_c_video_ids');
 	var selWrap = el('xrvc-selected'), libWrap = el('xrvc-lib'), search = el('xrvc-search'), countEl = el('xrvc-count');
 	var selected = (hidden && hidden.value) ? hidden.value.split(',').map(Number).filter(function(n){ return n && byId[n]; }) : [];
 	function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
@@ -4151,13 +4323,12 @@ function xrvc_build_js() {
 	if(search){ search.addEventListener('input', renderLib); }
 	sync();
 })();
-</script>
 JS;
 }
 
-add_action( 'save_post_xrv_collection', 'xrvc_save_meta', 10, 2 );
-function xrvc_save_meta( $post_id, $post ) {
-	if ( ! isset( $_POST['xrvc_meta_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['xrvc_meta_nonce'] ) ), 'xrvc_save_meta' ) ) {
+add_action( 'save_post_xrvgal_collection', 'xrvgal_c_save_meta', 10, 2 );
+function xrvgal_c_save_meta( $post_id, $post ) {
+	if ( ! isset( $_POST['xrvgal_c_meta_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['xrvgal_c_meta_nonce'] ) ), 'xrvgal_c_save_meta' ) ) {
 		return;
 	}
 	if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
@@ -4166,36 +4337,36 @@ function xrvc_save_meta( $post_id, $post ) {
 	if ( ! current_user_can( 'edit_post', $post_id ) ) {
 		return;
 	}
-	$ids_raw = isset( $_POST['_xrvc_video_ids'] ) ? (string) wp_unslash( $_POST['_xrvc_video_ids'] ) : '';
+	$ids_raw = isset( $_POST['_xrvgal_c_video_ids'] ) ? (string) wp_unslash( $_POST['_xrvgal_c_video_ids'] ) : '';
 	$ids     = array_values( array_unique( array_filter( array_map( 'intval', preg_split( '/[\s,]+/', $ids_raw ) ) ) ) );
-	update_post_meta( $post_id, '_xrvc_video_ids', implode( ',', $ids ) );
+	update_post_meta( $post_id, '_xrvgal_c_video_ids', implode( ',', $ids ) );
 
-	$layout = isset( $_POST['_xrvc_layout'] ) ? strtolower( sanitize_text_field( wp_unslash( $_POST['_xrvc_layout'] ) ) ) : '';
-	update_post_meta( $post_id, '_xrvc_layout', in_array( $layout, array( 'grid', 'carousel', 'library' ), true ) ? $layout : '' );
+	$layout = isset( $_POST['_xrvgal_c_layout'] ) ? strtolower( sanitize_text_field( wp_unslash( $_POST['_xrvgal_c_layout'] ) ) ) : '';
+	update_post_meta( $post_id, '_xrvgal_c_layout', in_array( $layout, array( 'grid', 'carousel', 'library' ), true ) ? $layout : '' );
 
-	$orderby = isset( $_POST['_xrvc_orderby'] ) ? strtolower( sanitize_text_field( wp_unslash( $_POST['_xrvc_orderby'] ) ) ) : '';
-	update_post_meta( $post_id, '_xrvc_orderby', in_array( $orderby, array( 'curated', 'newest', 'oldest', 'title' ), true ) ? $orderby : '' );
+	$orderby = isset( $_POST['_xrvgal_c_orderby'] ) ? strtolower( sanitize_text_field( wp_unslash( $_POST['_xrvgal_c_orderby'] ) ) ) : '';
+	update_post_meta( $post_id, '_xrvgal_c_orderby', in_array( $orderby, array( 'curated', 'newest', 'oldest', 'title' ), true ) ? $orderby : '' );
 }
 
-add_action( 'add_meta_boxes', 'xrv_add_meta_box' );
-function xrv_add_meta_box() {
-	add_meta_box( 'xrv_details', 'Video Details', 'xrv_render_meta_box', 'xroad_video', 'normal', 'high' );
+add_action( 'add_meta_boxes', 'xrvgal_add_meta_box' );
+function xrvgal_add_meta_box() {
+	add_meta_box( 'xrvgal_details', 'Video Details', 'xrvgal_render_meta_box', 'xroad_video', 'normal', 'high' );
 }
 
-function xrv_render_meta_box( $post ) {
-	wp_nonce_field( 'xrv_save_meta', 'xrv_meta_nonce' );
+function xrvgal_render_meta_box( $post ) {
+	wp_nonce_field( 'xrvgal_save_meta', 'xrvgal_meta_nonce' );
 
-	$provider  = (string) get_post_meta( $post->ID, '_xrv_provider', true );
+	$provider  = (string) get_post_meta( $post->ID, '_xrvgal_provider', true );
 	$provider  = $provider !== '' ? $provider : 'auto';
-	$src_url    = (string) get_post_meta( $post->ID, '_xrv_source_url', true );
-	$vid       = (string) get_post_meta( $post->ID, '_xrv_video_id', true );
-	$dedicated = (string) get_post_meta( $post->ID, '_xrv_dedicated_url', true );
-	$dur       = (string) get_post_meta( $post->ID, '_xrv_duration_iso', true );
-	$upload    = (string) get_post_meta( $post->ID, '_xrv_upload_date', true );
-	$desc      = (string) get_post_meta( $post->ID, '_xrv_description', true );
-	$thumb_id  = (int) get_post_meta( $post->ID, '_xrv_local_thumb_id', true );
-	$transcript = (string) get_post_meta( $post->ID, '_xrv_transcript', true );
-	$chapters   = (string) get_post_meta( $post->ID, '_xrv_chapters', true );
+	$src_url    = (string) get_post_meta( $post->ID, '_xrvgal_source_url', true );
+	$vid       = (string) get_post_meta( $post->ID, '_xrvgal_video_id', true );
+	$dedicated = (string) get_post_meta( $post->ID, '_xrvgal_dedicated_url', true );
+	$dur       = (string) get_post_meta( $post->ID, '_xrvgal_duration_iso', true );
+	$upload    = (string) get_post_meta( $post->ID, '_xrvgal_upload_date', true );
+	$desc      = (string) get_post_meta( $post->ID, '_xrvgal_description', true );
+	$thumb_id  = (int) get_post_meta( $post->ID, '_xrvgal_local_thumb_id', true );
+	$transcript = (string) get_post_meta( $post->ID, '_xrvgal_transcript', true );
+	$chapters   = (string) get_post_meta( $post->ID, '_xrvgal_chapters', true );
 
 	$row = function( $label, $name, $value, $placeholder = '', $type = 'text' ) {
 		printf(
@@ -4205,7 +4376,6 @@ function xrv_render_meta_box( $post ) {
 		);
 	};
 
-	echo xrv_admin_css(); // phpcs:ignore WordPress.Security.EscapeOutput -- brand the editor to match Settings & Import (prints once)
 	echo '<div class="xrv-admin xrv-metabox" style="max-width:760px">';
 
 	$provider_opts = array(
@@ -4218,28 +4388,31 @@ function xrv_render_meta_box( $post ) {
 		'tiktok'      => 'TikTok',
 		'file'        => 'Self-hosted file (MP4 / WebM)',
 	);
-	echo '<p style="margin:0 0 4px"><label for="_xrv_provider" style="display:block;font-weight:600;margin-bottom:4px">Provider</label>'
-		. '<select id="_xrv_provider" name="_xrv_provider" class="widefat">';
+	if ( 'dailymotion' !== $provider ) { // 2.17.0: Dailymotion now refuses players without a Player ID, so it is no longer offered
+		unset( $provider_opts['dailymotion'] );
+	}
+	echo '<p style="margin:0 0 4px"><label for="_xrvgal_provider" style="display:block;font-weight:600;margin-bottom:4px">Provider</label>'
+		. '<select id="_xrvgal_provider" name="_xrvgal_provider" class="widefat">';
 	foreach ( $provider_opts as $pv => $plabel ) {
 		echo '<option value="' . esc_attr( $pv ) . '"' . selected( $provider, $pv, false ) . '>' . esc_html( $plabel ) . '</option>';
 	}
 	echo '</select></p>';
-	echo '<p style="margin:0 0 14px;color:#666;font-size:12px">Leave this on <strong>Auto-detect</strong> and just paste the video URL below. Supported hosts: YouTube, Vimeo, Wistia, Loom, Dailymotion, TikTok. For a <strong>self-hosted file</strong>, choose that option and paste a direct MP4 or WebM URL, then upload a poster image below.</p>';
+	echo '<p style="margin:0 0 14px;color:#666;font-size:12px">Leave this on <strong>Auto-detect</strong> and just paste the video URL below. Supported hosts: YouTube, Vimeo, Wistia, Loom, TikTok. Dailymotion links no longer play, because Dailymotion refuses players without a Player ID from a Dailymotion account. For a <strong>self-hosted file</strong>, choose that option and paste a direct MP4 or WebM URL, then upload a poster image below.</p>';
 
-	$row( 'Video URL (paste the watch link; the ID is extracted automatically)', '_xrv_source_url', $src_url, 'e.g. https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'url' );
+	$row( 'Video URL (paste the watch link; the ID is extracted automatically)', '_xrvgal_source_url', $src_url, 'e.g. https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'url' );
 
 	echo '<p style="margin:-6px 0 14px"><button type="button" class="button xrv-file-pick">Choose a video file from the Media Library</button> <span style="color:#666;font-size:12px">for a self-hosted MP4 / WebM; this fills the URL above and sets Provider to Self-hosted file.</span></p>';
 
 	echo '<p style="margin:0 0 14px;color:#666;font-size:12px">Detected video ID: <code>' . ( $vid !== '' ? esc_html( $vid ) : '— (saved after you add a URL)' ) . '</code></p>';
 
 	// Poster images: a primary (desktop/grid) poster — custom upload OR auto-fetched host thumbnail — plus an
-	// OPTIONAL separate mobile poster for art-directed phones. Both pickers wired in xrv_media_picker_js().
-	$is_custom   = '1' === (string) get_post_meta( $post->ID, '_xrv_thumb_custom', true );
-	$eff_id      = xrv_effective_thumb_id( $post->ID, $thumb_id );
+	// OPTIONAL separate mobile poster for art-directed phones. Both pickers wired in xrvgal_media_picker_js().
+	$is_custom   = '1' === (string) get_post_meta( $post->ID, '_xrvgal_thumb_custom', true );
+	$eff_id      = xrvgal_effective_thumb_id( $post->ID, $thumb_id );
 	$preview_url = $eff_id ? wp_get_attachment_image_url( $eff_id, 'medium' ) : '';
 	$src_label   = $is_custom ? 'custom upload' : ( $thumb_id ? 'auto-fetched from the video host' : ( $eff_id ? 'site default' : 'none yet' ) );
-	$settings_link = esc_url( admin_url( 'edit.php?post_type=xroad_video&page=xrv-settings' ) );
-	$mobile_id   = (int) get_post_meta( $post->ID, '_xrv_mobile_thumb_id', true );
+	$settings_link = esc_url( admin_url( 'edit.php?post_type=xroad_video&page=xrvgal-settings' ) );
+	$mobile_id   = (int) get_post_meta( $post->ID, '_xrvgal_mobile_thumb_id', true );
 	$mobile_url  = $mobile_id ? wp_get_attachment_image_url( $mobile_id, 'medium' ) : '';
 
 	echo '<label style="display:block;font-weight:600;margin:0 0 8px">Poster images</label>';
@@ -4248,8 +4421,8 @@ function xrv_render_meta_box( $post ) {
 	echo '<div class="xrv-media-field" style="margin:0 0 10px;padding:12px;border:1px solid var(--xr-line);border-radius:10px;background:#fbfbfd">'
 		. '<div style="font-weight:600;font-size:13px;margin-bottom:6px;color:var(--xr-charcoal)">Primary poster <span style="font-weight:400;color:#787c82">&middot; ' . esc_html( $src_label ) . ' &middot; grids &amp; wide screens (16:9)</span></div>'
 		. '<div class="xrv-media-preview" style="margin-bottom:8px">' . ( $preview_url ? '<img src="' . esc_url( $preview_url ) . '" alt="" style="max-width:220px;height:auto;border-radius:6px;display:block">' : '<span style="color:#a05a00;font-size:12px">No poster yet &mdash; one is downloaded from the video host automatically on save (self-hosted files need a manual upload).</span>' ) . '</div>'
-		. '<input type="hidden" class="xrv-media-id" name="_xrv_local_thumb_id" value="' . (int) $thumb_id . '">'
-		. '<input type="hidden" class="xrv-media-custom" name="_xrv_thumb_custom" value="' . ( $is_custom ? '1' : '0' ) . '">'
+		. '<input type="hidden" class="xrv-media-id" name="_xrvgal_local_thumb_id" value="' . (int) $thumb_id . '">'
+		. '<input type="hidden" class="xrv-media-custom" name="_xrvgal_thumb_custom" value="' . ( $is_custom ? '1' : '0' ) . '">'
 		. '<button type="button" class="button xrv-media-pick">Upload / choose image</button>'
 		. ' <button type="button" class="button-link xrv-media-clear" style="color:#b32d2e;margin-left:8px;' . ( $thumb_id ? '' : 'display:none' ) . '">Reset to automatic</button>'
 		. '</div>';
@@ -4261,39 +4434,39 @@ function xrv_render_meta_box( $post ) {
 	echo '<div class="xrv-media-field" id="xrv-mob-field" style="margin:0 0 6px;padding:12px;border:1px solid var(--xr-line);border-radius:10px;background:#fbfbfd;' . ( $mobile_id ? '' : 'display:none' ) . '">'
 		. '<div style="font-weight:600;font-size:13px;margin-bottom:6px;color:var(--xr-charcoal)">Mobile poster <span style="font-weight:400;color:#787c82">&middot; recommended 3:4 or 1:1</span></div>'
 		. '<div class="xrv-media-preview" style="margin-bottom:8px">' . ( $mobile_url ? '<img src="' . esc_url( $mobile_url ) . '" alt="" style="max-width:150px;height:auto;border-radius:6px;display:block">' : '<span style="color:#787c82;font-size:12px">No mobile image chosen yet.</span>' ) . '</div>'
-		. '<input type="hidden" class="xrv-media-id" name="_xrv_mobile_thumb_id" value="' . (int) $mobile_id . '">'
+		. '<input type="hidden" class="xrv-media-id" name="_xrvgal_mobile_thumb_id" value="' . (int) $mobile_id . '">'
 		. '<button type="button" class="button xrv-media-pick">Upload / choose mobile image</button>'
 		. ' <button type="button" class="button-link xrv-media-clear" style="color:#b32d2e;margin-left:8px;' . ( $mobile_id ? '' : 'display:none' ) . '">Remove</button>'
 		. '</div>';
 
-	echo xrv_help( 'Recommended poster specs', '<p><strong>Primary poster</strong> &mdash; 16:9 landscape, ideally <strong>1280&times;720</strong>. JPG or WebP, a clear focal subject, under ~300&nbsp;KB. WordPress auto-generates desktop and mobile renditions on upload and the grid serves the right size per screen.</p><p><strong>Mobile poster</strong> (optional) &mdash; a 3:4 portrait or 1:1 square framing for phones, where a wide 16:9 image can read small. Turn on the checkbox above to add one; otherwise phones use a smaller version of the primary poster.</p><p>If a video has no poster at all, the <a href="' . $settings_link . '">site default poster</a> set in Settings is used.</p>' ); // phpcs:ignore WordPress.Security.EscapeOutput
+	echo xrvgal_help( 'Recommended poster specs', '<p><strong>Primary poster</strong> &mdash; 16:9 landscape, ideally <strong>1280&times;720</strong>. JPG or WebP, a clear focal subject, under ~300&nbsp;KB. WordPress auto-generates desktop and mobile renditions on upload and the grid serves the right size per screen.</p><p><strong>Mobile poster</strong> (optional) &mdash; a 3:4 portrait or 1:1 square framing for phones, where a wide 16:9 image can read small. Turn on the checkbox above to add one; otherwise phones use a smaller version of the primary poster.</p><p>If a video has no poster at all, the <a href="' . $settings_link . '">site default poster</a> set in Settings is used.</p>' ); // phpcs:ignore WordPress.Security.EscapeOutput
 
-	echo '<p style="margin:0 0 14px"><label for="_xrv_description" style="display:block;font-weight:600;margin-bottom:4px">Plain-language description (one or two sentences)</label>'
-		. '<textarea id="_xrv_description" name="_xrv_description" rows="3" class="widefat" placeholder="A short, plain-language summary of the video.">'
+	echo '<p style="margin:0 0 14px"><label for="_xrvgal_description" style="display:block;font-weight:600;margin-bottom:4px">Plain-language description (one or two sentences)</label>'
+		. '<textarea id="_xrvgal_description" name="_xrvgal_description" rows="3" class="widefat" placeholder="A short, plain-language summary of the video.">'
 		. esc_textarea( $desc ) . '</textarea></p>';
 
 	// 2.13.0: speakers are searchable (a visitor can type a panelist's name) but not shown on the card.
-	echo '<p style="margin:0 0 14px"><label for="_xrv_speakers" style="display:block;font-weight:600;margin-bottom:4px">Speakers <span style="font-weight:400;color:#787c82">(optional &mdash; comma-separated; included in the gallery search, not shown)</span></label>'
-		. '<input type="text" id="_xrv_speakers" name="_xrv_speakers" class="widefat" value="' . esc_attr( (string) get_post_meta( $post->ID, '_xrv_speakers', true ) ) . '" placeholder="First Last, First Last"></p>';
+	echo '<p style="margin:0 0 14px"><label for="_xrvgal_speakers" style="display:block;font-weight:600;margin-bottom:4px">Speakers <span style="font-weight:400;color:#787c82">(optional &mdash; comma-separated; included in the gallery search, not shown)</span></label>'
+		. '<input type="text" id="_xrvgal_speakers" name="_xrvgal_speakers" class="widefat" value="' . esc_attr( (string) get_post_meta( $post->ID, '_xrvgal_speakers', true ) ) . '" placeholder="First Last, First Last"></p>';
 
 	// Watch page — a per-video standalone page (this video's own permalink) with the embedded player and
 	// VideoObject schema. On by default: the card title links to it, and the card still plays in the modal.
-	$watch_on = '0' !== (string) get_post_meta( $post->ID, '_xrv_watch_page', true ); // default on
+	$watch_on = '0' !== (string) get_post_meta( $post->ID, '_xrvgal_watch_page', true ); // default on
 	echo '<label style="display:flex;align-items:flex-start;gap:8px;font-weight:600;margin:0 0 10px;cursor:pointer">'
-		. '<input type="checkbox" id="xrv-watch-toggle" name="_xrv_watch_page" value="1" style="margin-top:3px"' . checked( $watch_on, true, false ) . '>'
+		. '<input type="checkbox" id="xrv-watch-toggle" name="_xrvgal_watch_page" value="1" style="margin-top:3px"' . checked( $watch_on, true, false ) . '>'
 		. '<span>Give this video its own watch page <span style="font-weight:400;color:#787c82">&mdash; a standalone page at this video&rsquo;s own URL with the embedded player and VideoObject schema, for SEO and sharing. The card <strong>title</strong> links to it; the card still plays in place. Untick to keep this video gallery-only (its title won&rsquo;t link and its URL won&rsquo;t serve a page).</span></span></label>';
 
 	// The watch page's URL slug, editable here and revealed only when the checkbox is on (gallery-only videos
 	// serve no page, so the slug is moot). Reuses the opt-in reveal pattern + the toggle() helper below.
 	// 2.11.0: the prefix is the full address, permalink front included (/blog/videos/ on an /blog/ site).
-	$pl_base = xrv_permalinks()['single'];
+	$pl_base = xrvgal_permalinks()['single'];
 	if ( '' === $pl_base ) { $pl_base = 'video'; }
 	$pl_tail = ( '/' === substr( user_trailingslashit( 'x' ), -1 ) ) ? '/' : '';
 	echo '<div id="xrv-watch-slug" class="xrv-media-field" style="margin:0 0 16px;padding:12px;border:1px solid var(--xr-line);border-radius:10px;background:#fbfbfd;' . ( $watch_on ? '' : 'display:none' ) . '">'
-		. '<label for="xrv_slug" style="display:block;font-weight:600;font-size:13px;margin-bottom:6px">Watch page URL slug</label>'
+		. '<label for="xrvgal_slug" style="display:block;font-weight:600;font-size:13px;margin-bottom:6px">Watch page URL slug</label>'
 		. '<div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">'
-		. '<span style="color:#787c82;font-size:12px">' . esc_html( trailingslashit( xrv_video_base_url( $pl_base ) ) ) . '</span>'
-		. '<input type="text" id="xrv_slug" name="xrv_slug" value="' . esc_attr( $post->post_name ) . '" style="flex:1;min-width:200px" placeholder="' . esc_attr( sanitize_title( get_the_title( $post ) ) ) . '">'
+		. '<span style="color:#787c82;font-size:12px">' . esc_html( trailingslashit( xrvgal_video_base_url( $pl_base ) ) ) . '</span>'
+		. '<input type="text" id="xrvgal_slug" name="xrvgal_slug" value="' . esc_attr( $post->post_name ) . '" style="flex:1;min-width:200px" placeholder="' . esc_attr( sanitize_title( get_the_title( $post ) ) ) . '">'
 		. ( '' !== $pl_tail ? '<span style="color:#787c82;font-size:12px">/</span>' : '' )
 		. '</div>'
 		. '<p style="margin:6px 0 0;color:#787c82;font-size:12px">The address of this video&rsquo;s standalone page. Lowercase letters, numbers, and hyphens; leave blank to auto-generate from the title on save.</p>'
@@ -4301,86 +4474,63 @@ function xrv_render_meta_box( $post ) {
 
 	// 2.11.0: a dedicated URL has no field on this screen (it comes from an import or WP-CLI), yet it outranks
 	// the watch page checkbox and the slug above. Show it read-only so editors know what the address does.
-	$ded_target = xrv_dedicated_target( $post->ID );
+	$ded_target = xrvgal_dedicated_target( $post->ID );
 	if ( '' !== $ded_target ) {
-		$ded_set  = xrv_get_settings();
+		$ded_set  = xrvgal_get_settings();
 		$ded_code = ( 302 === (int) $ded_set['dedicated_status'] ) ? 302 : 301;
-		if ( xrv_is_same_url( $ded_target, (string) get_permalink( $post->ID ) ) ) {
+		if ( xrvgal_is_same_url( $ded_target, (string) get_permalink( $post->ID ) ) ) {
 			$ded_what = esc_html__( 'This is the video\'s own address, so the address has not been handed over yet: the page that lives there today keeps serving it and XRV steps aside (XRV serves it only when nothing else lives there). Hand it over with wp xrv handover.', 'xrv-video-gallery' );
 		} else {
 			/* translators: %d: HTTP redirect status code, 301 or 302. */
-			$ded_what = esc_html( sprintf( __( 'This video\'s own address redirects here with a %d (Settings, Dedicated URL redirect; the xrv_dedicated_redirect_status filter can change it per video), and the gallery card title links here. It takes priority over the watch page checkbox and the slug above.', 'xrv-video-gallery' ), $ded_code ) );
+			$ded_what = esc_html( sprintf( __( 'This video\'s own address redirects here with a %d (Settings, Dedicated URL redirect; the xrvgal_dedicated_redirect_status filter can change it per video), and the gallery card title links here. It takes priority over the watch page checkbox and the slug above.', 'xrv-video-gallery' ), $ded_code ) );
 		}
 		echo '<div class="xrv-media-field" style="margin:0 0 16px;padding:12px;border:1px solid #f3d199;border-left:4px solid var(--xr-orange);border-radius:10px;background:#fff8ef">'
 			. '<div style="font-weight:600;font-size:13px;margin-bottom:6px">' . esc_html__( 'Dedicated URL (read-only)', 'xrv-video-gallery' ) . '</div>'
 			. '<p style="margin:0 0 6px;word-break:break-all"><a href="' . esc_url( $ded_target ) . '" target="_blank" rel="noopener">' . esc_html( $ded_target ) . '</a></p>'
 			. '<p style="margin:0 0 6px;font-size:12px">' . $ded_what . '</p>' // phpcs:ignore WordPress.Security.EscapeOutput -- escaped above
-			. '<p style="margin:0;color:#787c82;font-size:12px">' . esc_html__( 'Set by an import or WP-CLI (meta key _xrv_dedicated_url). There is no field for it here.', 'xrv-video-gallery' ) . '</p>'
+			. '<p style="margin:0;color:#787c82;font-size:12px">' . esc_html__( 'Set by an import or WP-CLI (meta key _xrvgal_dedicated_url). There is no field for it here.', 'xrv-video-gallery' ) . '</p>'
 			. '</div>';
 	}
 
 	// Duration — keep the schema-accurate ISO field, but add a friendly minutes:seconds converter + help.
-	$dur_human = xrv_iso_to_clock( $dur );
-	echo '<p style="margin:0 0 4px"><label for="_xrv_duration_iso" style="display:block;font-weight:600;margin-bottom:4px">Duration <span style="font-weight:400;color:#787c82">(optional &mdash; filled automatically where the host provides it)</span></label>'
+	$dur_human = xrvgal_iso_to_clock( $dur );
+	echo '<p style="margin:0 0 4px"><label for="_xrvgal_duration_iso" style="display:block;font-weight:600;margin-bottom:4px">Duration <span style="font-weight:400;color:#787c82">(optional &mdash; filled automatically where the host provides it)</span></label>'
 		. '<span style="display:flex;flex-wrap:wrap;gap:8px;align-items:center">'
 		. '<input type="text" id="xrv-dur-human" value="' . esc_attr( $dur_human ) . '" placeholder="12:30" style="width:120px" inputmode="numeric" aria-label="Duration as minutes and seconds">'
 		. '<span style="color:#787c82;font-size:12px">min:sec &rarr;</span>'
-		. '<input type="text" id="_xrv_duration_iso" name="_xrv_duration_iso" value="' . esc_attr( $dur ) . '" placeholder="PT12M30S" style="width:150px" aria-label="Duration in ISO 8601 format">'
+		. '<input type="text" id="_xrvgal_duration_iso" name="_xrvgal_duration_iso" value="' . esc_attr( $dur ) . '" placeholder="PT12M30S" style="width:150px" aria-label="Duration in ISO 8601 format">'
 		. '<span style="color:#787c82;font-size:12px">auto-fills as you type</span>'
 		. '</span></p>';
-	echo xrv_help( 'What is the ISO 8601 duration, and do I need it?', '<p>Usually you don\'t touch it &mdash; for YouTube, Vimeo and friends it fills in automatically. When you do need it, type the running time as <code>minutes:seconds</code> (or <code>h:mm:ss</code>) in the left box and the ISO value fills itself.</p><p><strong>ISO 8601</strong> is the machine format search engines read for the duration rich result: <code>PT12M30S</code> = 12 min 30 sec, <code>PT1H2M</code> = 1 hr 2 min. Prefer a tool? <a href="https://www.google.com/search?q=time+to+ISO+8601+duration+converter" target="_blank" rel="noopener">Open a converter &rarr;</a></p>' ); // phpcs:ignore WordPress.Security.EscapeOutput
+	echo xrvgal_help( 'What is the ISO 8601 duration, and do I need it?', '<p>Usually you don\'t touch it &mdash; for YouTube, Vimeo and friends it fills in automatically. When you do need it, type the running time as <code>minutes:seconds</code> (or <code>h:mm:ss</code>) in the left box and the ISO value fills itself.</p><p><strong>ISO 8601</strong> is the machine format search engines read for the duration rich result: <code>PT12M30S</code> = 12 min 30 sec, <code>PT1H2M</code> = 1 hr 2 min. Prefer a tool? <a href="https://www.google.com/search?q=time+to+ISO+8601+duration+converter" target="_blank" rel="noopener">Open a converter &rarr;</a></p>' ); // phpcs:ignore WordPress.Security.EscapeOutput
 
 	// Upload date: a native date picker beats hand-typing the YYYY-MM-DD format. Printed normalised (an
 	// unreadable stored value shows blank instead of breaking the picker) and capped at the SITE-local today.
-	echo '<p style="margin:14px 0 14px"><label for="_xrv_upload_date" style="display:block;font-weight:600;margin-bottom:4px">Upload date <span style="font-weight:400;color:#787c82">(optional &mdash; auto where available)</span></label>'
-		. '<input type="date" id="_xrv_upload_date" name="_xrv_upload_date" value="' . esc_attr( xrv_normalize_ymd( $upload ) ) . '" max="' . esc_attr( current_time( 'Y-m-d' ) ) . '"></p>';
+	echo '<p style="margin:14px 0 14px"><label for="_xrvgal_upload_date" style="display:block;font-weight:600;margin-bottom:4px">Upload date <span style="font-weight:400;color:#787c82">(optional &mdash; auto where available)</span></label>'
+		. '<input type="date" id="_xrvgal_upload_date" name="_xrvgal_upload_date" value="' . esc_attr( xrvgal_normalize_ymd( $upload ) ) . '" max="' . esc_attr( current_time( 'Y-m-d' ) ) . '"></p>';
 
 	echo '<details class="xrv-help xrv-help--form" style="margin:16px 0 4px">'
 		. '<summary>Rich video schema <span style="font-weight:400;color:#787c82">(optional &mdash; transcript &amp; key moments for richer Google results / AI citations)</span></summary>'
 		. '<div class="xrv-help-body">';
 
-	echo '<p style="margin:0 0 14px"><label for="_xrv_transcript" style="display:block;font-weight:600;margin-bottom:4px">Transcript</label>'
-		. '<textarea id="_xrv_transcript" name="_xrv_transcript" rows="6" class="widefat" placeholder="Paste the full transcript. Powers VideoObject.transcript — strong signal for accessibility, Google, and AI answer engines.">'
+	echo '<p style="margin:0 0 14px"><label for="_xrvgal_transcript" style="display:block;font-weight:600;margin-bottom:4px">Transcript</label>'
+		. '<textarea id="_xrvgal_transcript" name="_xrvgal_transcript" rows="6" class="widefat" placeholder="Paste the full transcript. Powers VideoObject.transcript — strong signal for accessibility, Google, and AI answer engines.">'
 		. esc_textarea( $transcript ) . '</textarea></p>';
 
-	echo '<p style="margin:0 0 6px"><label for="_xrv_chapters" style="display:block;font-weight:600;margin-bottom:4px">Key moments / chapters</label>'
-		. '<textarea id="_xrv_chapters" name="_xrv_chapters" rows="5" class="widefat" placeholder="One per line:&#10;0:00 Introduction&#10;2:15 The diagnosis&#10;9:40 Treatment options">'
+	echo '<p style="margin:0 0 6px"><label for="_xrvgal_chapters" style="display:block;font-weight:600;margin-bottom:4px">Key moments / chapters</label>'
+		. '<textarea id="_xrvgal_chapters" name="_xrvgal_chapters" rows="5" class="widefat" placeholder="One per line:&#10;0:00 Introduction&#10;2:15 The diagnosis&#10;9:40 Treatment options">'
 		. esc_textarea( $chapters ) . '</textarea></p>';
 	echo '<p style="margin:0 0 6px;color:#646970;font-size:12px">One per line as <code>M:SS Label</code> (or <code>H:MM:SS Label</code>). Emits <code>Clip</code> markup so the video can show "key moments" in Google search. Leave it empty to use the chapters in the description, when Settings &rsaquo; Watch page display &rsaquo; <em>Chapters</em> has that turned on.</p>';
 	echo '</div></details>';
 
 	echo '<p class="xrv-hint" style="margin:14px 0 2px;color:#646970;font-size:12px">Series, Audience, and Topic are set in the taxonomy boxes in the sidebar. The keyword search index is built automatically.</p>';
-	echo xrv_help( 'How do I control the order videos appear in galleries?', '<p>Set the <em>Order</em> number under <em>Post Attributes</em> on each video: lower numbers come first, and equal numbers fall back to the publish date, then the post ID. A gallery can instead sort by newest, oldest or title (Settings &rsaquo; Browse defaults &rsaquo; Default order, or <code>orderby</code> on the shortcode). A collection keeps its own order, set with the up and down buttons on its Collections screen.</p>' ); // phpcs:ignore WordPress.Security.EscapeOutput
+	echo xrvgal_help( 'How do I control the order videos appear in galleries?', '<p>Set the <em>Order</em> number under <em>Post Attributes</em> on each video: lower numbers come first, and equal numbers fall back to the publish date, then the post ID. A gallery can instead sort by newest, oldest or title (Settings &rsaquo; Browse defaults &rsaquo; Default order, or <code>orderby</code> on the shortcode). A collection keeps its own order, set with the up and down buttons on its Collections screen.</p>' ); // phpcs:ignore WordPress.Security.EscapeOutput
 
-	// Editor sugar: the minutes:seconds -> ISO converter and the two opt-in field reveals. Pure progressive
-	// enhancement — with JS off, the ISO field is still typeable and revealed fields default open when set.
-	echo <<<'MBJS'
-<script>
-(function(){
-	function toIso(v){
-		v=(v||'').trim(); if(!v) return '';
-		var p=v.split(':'); for(var i=0;i<p.length;i++){ if(p[i]===''||isNaN(+p[i])) return ''; p[i]=parseInt(p[i],10); }
-		var h=0,m=0,s=0;
-		if(p.length===3){ h=p[0]; m=p[1]; s=p[2]; }
-		else if(p.length===2){ m=p[0]; s=p[1]; }
-		else { m=p[0]; }
-		m+=Math.floor(s/60); s=s%60; h+=Math.floor(m/60); m=m%60;
-		var o='PT'; if(h)o+=h+'H'; if(m)o+=m+'M'; if(s||(!h&&!m))o+=s+'S'; return o;
-	}
-	var human=document.getElementById('xrv-dur-human'), iso=document.getElementById('_xrv_duration_iso');
-	if(human&&iso){ human.addEventListener('input',function(){ var v=toIso(human.value); if(v) iso.value=v; }); }
-	function toggle(cbId, fieldId){ var cb=document.getElementById(cbId), f=document.getElementById(fieldId); if(cb&&f){ cb.addEventListener('change',function(){ f.style.display=cb.checked?'':'none'; }); } }
-	toggle('xrv-mob-toggle','xrv-mob-field');
-	toggle('xrv-watch-toggle','xrv-watch-slug');
-})();
-</script>
-MBJS;
 	echo '</div>'; // close .xrv-metabox wrapper
 }
 
-add_action( 'save_post_xroad_video', 'xrv_save_meta', 10, 2 );
-function xrv_save_meta( $post_id, $post ) {
-	if ( ! isset( $_POST['xrv_meta_nonce'] ) || ! wp_verify_nonce( $_POST['xrv_meta_nonce'], 'xrv_save_meta' ) ) {
+add_action( 'save_post_xroad_video', 'xrvgal_save_meta', 10, 2 );
+function xrvgal_save_meta( $post_id, $post ) {
+	if ( ! isset( $_POST['xrvgal_meta_nonce'] ) || ! wp_verify_nonce( $_POST['xrvgal_meta_nonce'], 'xrvgal_save_meta' ) ) {
 		return;
 	}
 	if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
@@ -4391,16 +4541,16 @@ function xrv_save_meta( $post_id, $post ) {
 	}
 
 	// URLs (read first so provider auto-detection can key off the source URL).
-	$source_url = isset( $_POST['_xrv_source_url'] ) ? esc_url_raw( wp_unslash( $_POST['_xrv_source_url'] ) ) : '';
-	update_post_meta( $post_id, '_xrv_source_url', $source_url );
-	// Watch page: store '0' only when explicitly unticked; absent meta = on. A legacy _xrv_dedicated_url is
+	$source_url = isset( $_POST['_xrvgal_source_url'] ) ? esc_url_raw( wp_unslash( $_POST['_xrvgal_source_url'] ) ) : '';
+	update_post_meta( $post_id, '_xrvgal_source_url', $source_url );
+	// Watch page: store '0' only when explicitly unticked; absent meta = on. A legacy _xrvgal_dedicated_url is
 	// left untouched (no field posts it anymore) and still wins as the title link where one was set.
-	update_post_meta( $post_id, '_xrv_watch_page', isset( $_POST['_xrv_watch_page'] ) ? '1' : '0' );
+	update_post_meta( $post_id, '_xrvgal_watch_page', isset( $_POST['_xrvgal_watch_page'] ) ? '1' : '0' );
 
 	// Watch page slug: editable in the meta box. Direct slug-only write (kept unique by WP) so we don't
 	// re-enter save_post via wp_update_post. Empty input leaves the existing/auto slug untouched.
-	if ( isset( $_POST['xrv_slug'] ) ) {
-		$slug = sanitize_title( wp_unslash( $_POST['xrv_slug'] ) );
+	if ( isset( $_POST['xrvgal_slug'] ) ) {
+		$slug = sanitize_title( wp_unslash( $_POST['xrvgal_slug'] ) );
 		if ( '' !== $slug && $slug !== $post->post_name ) {
 			$slug = wp_unique_post_slug( $slug, $post_id, $post->post_status, $post->post_type, $post->post_parent );
 			global $wpdb;
@@ -4411,51 +4561,51 @@ function xrv_save_meta( $post_id, $post ) {
 
 	// Flag YouTube Shorts (vertical) from the /shorts/ URL so galleries can render/filter them. Delete when
 	// not a short, so the EXISTS / NOT EXISTS meta queries stay clean.
-	if ( false !== strpos( $source_url, '/shorts/' ) ) { update_post_meta( $post_id, '_xrv_short', '1' ); }
-	else { delete_post_meta( $post_id, '_xrv_short' ); }
+	if ( false !== strpos( $source_url, '/shorts/' ) ) { update_post_meta( $post_id, '_xrvgal_short', '1' ); }
+	else { delete_post_meta( $post_id, '_xrvgal_short' ); }
 
 	// Provider: an explicit selector choice wins; "auto" (or any unknown value) is detected from the URL.
-	$provider = isset( $_POST['_xrv_provider'] ) ? sanitize_text_field( wp_unslash( $_POST['_xrv_provider'] ) ) : 'auto';
-	if ( ! in_array( $provider, xrv_providers(), true ) ) {
-		$provider = xrv_detect_provider( $source_url );
+	$provider = isset( $_POST['_xrvgal_provider'] ) ? sanitize_text_field( wp_unslash( $_POST['_xrvgal_provider'] ) ) : 'auto';
+	if ( ! in_array( $provider, xrvgal_providers(), true ) ) {
+		$provider = xrvgal_detect_provider( $source_url );
 		if ( '' === $provider ) { $provider = 'youtube'; }
 	}
-	update_post_meta( $post_id, '_xrv_provider', $provider );
+	update_post_meta( $post_id, '_xrvgal_provider', $provider );
 
 	// Description + manual metadata. Percent-preserving: "50%" and "%20" in a URL survive the save (2.11.0).
-	if ( isset( $_POST['_xrv_description'] ) ) {
-		update_post_meta( $post_id, '_xrv_description', xrv_sanitize_multiline( wp_unslash( $_POST['_xrv_description'] ) ) );
+	if ( isset( $_POST['_xrvgal_description'] ) ) {
+		update_post_meta( $post_id, '_xrvgal_description', xrvgal_sanitize_multiline( wp_unslash( $_POST['_xrvgal_description'] ) ) );
 	}
-	if ( isset( $_POST['_xrv_speakers'] ) ) {
-		$speakers = xrv_clean_speakers( wp_unslash( $_POST['_xrv_speakers'] ) );
-		if ( '' === $speakers ) { delete_post_meta( $post_id, '_xrv_speakers' ); } else { update_post_meta( $post_id, '_xrv_speakers', $speakers ); }
+	if ( isset( $_POST['_xrvgal_speakers'] ) ) {
+		$speakers = xrvgal_clean_speakers( wp_unslash( $_POST['_xrvgal_speakers'] ) );
+		if ( '' === $speakers ) { delete_post_meta( $post_id, '_xrvgal_speakers' ); } else { update_post_meta( $post_id, '_xrvgal_speakers', $speakers ); }
 	}
-	if ( isset( $_POST['_xrv_transcript'] ) ) {
-		update_post_meta( $post_id, '_xrv_transcript', xrv_sanitize_multiline( wp_unslash( $_POST['_xrv_transcript'] ) ) );
+	if ( isset( $_POST['_xrvgal_transcript'] ) ) {
+		update_post_meta( $post_id, '_xrvgal_transcript', xrvgal_sanitize_multiline( wp_unslash( $_POST['_xrvgal_transcript'] ) ) );
 	}
-	if ( isset( $_POST['_xrv_chapters'] ) ) {
-		update_post_meta( $post_id, '_xrv_chapters', xrv_sanitize_multiline( wp_unslash( $_POST['_xrv_chapters'] ) ) );
+	if ( isset( $_POST['_xrvgal_chapters'] ) ) {
+		update_post_meta( $post_id, '_xrvgal_chapters', xrvgal_sanitize_multiline( wp_unslash( $_POST['_xrvgal_chapters'] ) ) );
 	}
-	$dur    = isset( $_POST['_xrv_duration_iso'] ) ? sanitize_text_field( wp_unslash( $_POST['_xrv_duration_iso'] ) ) : '';
+	$dur    = isset( $_POST['_xrvgal_duration_iso'] ) ? sanitize_text_field( wp_unslash( $_POST['_xrvgal_duration_iso'] ) ) : '';
 	// Stored normalised (site-local YYYY-MM-DD, or '' for anything that is not a real date).
-	$upload = isset( $_POST['_xrv_upload_date'] ) ? xrv_normalize_ymd( sanitize_text_field( wp_unslash( $_POST['_xrv_upload_date'] ) ) ) : '';
+	$upload = isset( $_POST['_xrvgal_upload_date'] ) ? xrvgal_normalize_ymd( sanitize_text_field( wp_unslash( $_POST['_xrvgal_upload_date'] ) ) ) : '';
 
 	// Derive the platform ID from the pasted URL. Editors never hand-type IDs. For self-hosted files the
 	// media URL itself is the identifier.
-	$old_id = (string) get_post_meta( $post_id, '_xrv_video_id', true );
-	$new_id = xrv_extract_video_id( $source_url, $provider );
+	$old_id = (string) get_post_meta( $post_id, '_xrvgal_video_id', true );
+	$new_id = xrvgal_extract_video_id( $source_url, $provider );
 	if ( $new_id !== '' ) {
-		update_post_meta( $post_id, '_xrv_video_id', $new_id );
+		update_post_meta( $post_id, '_xrvgal_video_id', $new_id );
 	}
 	$id = $new_id !== '' ? $new_id : $old_id;
 
 	// Privacy hash (Vimeo unlisted / domain-private videos: vimeo.com/{id}/{hash}). Stored so the embed
 	// can be reconstructed on click; empty for public videos and every other provider.
-	$hash = xrv_extract_video_hash( $source_url, $provider );
+	$hash = xrvgal_extract_video_hash( $source_url, $provider );
 	if ( '' !== $hash ) {
-		update_post_meta( $post_id, '_xrv_video_hash', $hash );
+		update_post_meta( $post_id, '_xrvgal_video_hash', $hash );
 	} elseif ( $new_id !== '' && $new_id !== $old_id ) {
-		delete_post_meta( $post_id, '_xrv_video_hash' );
+		delete_post_meta( $post_id, '_xrvgal_video_hash' );
 	}
 
 	// No-key oEmbed metadata. Every provider except self-hosted files returns a title + thumbnail with no
@@ -4465,62 +4615,62 @@ function xrv_save_meta( $post_id, $post ) {
 	// other hosts are queried whenever an ID is present, because oEmbed is their poster + duration source.
 	$oembed      = array();
 	$title_blank = ( $post->post_title === '' || $post->post_title === 'Auto Draft' );
-	$desc_blank  = ( ! isset( $_POST['_xrv_description'] ) && get_post_meta( $post_id, '_xrv_description', true ) === '' );
+	$desc_blank  = ( ! isset( $_POST['_xrvgal_description'] ) && get_post_meta( $post_id, '_xrvgal_description', true ) === '' );
 	if ( $id !== '' && 'file' !== $provider && ( 'youtube' !== $provider || $title_blank || $desc_blank ) ) {
-		$watch  = $source_url !== '' ? $source_url : xrv_watch_url( $id, $provider );
-		$oembed = xrv_fetch_oembed( $watch, $provider );
+		$watch  = $source_url !== '' ? $source_url : xrvgal_watch_url( $id, $provider );
+		$oembed = xrvgal_fetch_oembed( $watch, $provider );
 	}
 	if ( ! empty( $oembed['title'] ) && $title_blank ) {
 		// Unhook to avoid recursion, update the title, re-hook.
-		remove_action( 'save_post_xroad_video', 'xrv_save_meta', 10 );
+		remove_action( 'save_post_xroad_video', 'xrvgal_save_meta', 10 );
 		wp_update_post( array( 'ID' => $post_id, 'post_title' => sanitize_text_field( $oembed['title'] ) ) );
-		add_action( 'save_post_xroad_video', 'xrv_save_meta', 10, 2 );
+		add_action( 'save_post_xroad_video', 'xrvgal_save_meta', 10, 2 );
 	}
 	if ( $desc_blank ) {
 		$od = ! empty( $oembed['description'] ) ? $oembed['description'] : ( ! empty( $oembed['title'] ) ? $oembed['title'] : '' );
 		if ( '' !== $od ) {
-			update_post_meta( $post_id, '_xrv_description', xrv_sanitize_multiline( mb_substr( $od, 0, 5000 ) ) );
+			update_post_meta( $post_id, '_xrvgal_description', xrvgal_sanitize_multiline( mb_substr( $od, 0, 5000 ) ) );
 		}
 	}
 
 	// Duration: an editor-entered ISO value wins; otherwise derive it from the oEmbed duration (seconds)
 	// normalized to ISO 8601 so the existing clock + duration sort keep working unchanged.
 	if ( '' === $dur && isset( $oembed['duration'] ) && (float) $oembed['duration'] > 0 ) {
-		$dur = xrv_seconds_to_iso( (int) round( (float) $oembed['duration'] ) );
+		$dur = xrvgal_seconds_to_iso( (int) round( (float) $oembed['duration'] ) );
 	}
-	update_post_meta( $post_id, '_xrv_duration_iso', $dur );
-	update_post_meta( $post_id, '_xrv_upload_date', $upload );
+	update_post_meta( $post_id, '_xrvgal_duration_iso', $dur );
+	update_post_meta( $post_id, '_xrvgal_upload_date', $upload );
 
 	// Poster image. The editor may upload/choose a CUSTOM poster (media picker in the meta box); a custom
 	// choice is stored verbatim and never overwritten by the auto-sideload. Otherwise a LOCAL thumbnail is
 	// sideloaded from the provider when none is stored yet or the video ID changed — the no-Google-call
 	// hardening that keeps the rendered grid pointing at /wp-content/uploads/ and fires ZERO requests to
 	// i.ytimg.com before a click.
-	$is_custom    = isset( $_POST['_xrv_thumb_custom'] ) && '1' === $_POST['_xrv_thumb_custom'];
-	$posted_thumb = isset( $_POST['_xrv_local_thumb_id'] ) ? max( 0, (int) wp_unslash( $_POST['_xrv_local_thumb_id'] ) ) : null;
+	$is_custom    = isset( $_POST['_xrvgal_thumb_custom'] ) && '1' === $_POST['_xrvgal_thumb_custom'];
+	$posted_thumb = isset( $_POST['_xrvgal_local_thumb_id'] ) ? max( 0, (int) wp_unslash( $_POST['_xrvgal_local_thumb_id'] ) ) : null;
 
 	if ( $is_custom && $posted_thumb ) {
-		update_post_meta( $post_id, '_xrv_local_thumb_id', $posted_thumb );
-		update_post_meta( $post_id, '_xrv_thumb_custom', '1' );
+		update_post_meta( $post_id, '_xrvgal_local_thumb_id', $posted_thumb );
+		update_post_meta( $post_id, '_xrvgal_thumb_custom', '1' );
 		set_post_thumbnail( $post_id, $posted_thumb );
 	} else {
-		delete_post_meta( $post_id, '_xrv_thumb_custom' );
+		delete_post_meta( $post_id, '_xrvgal_thumb_custom' );
 		if ( 0 === $posted_thumb ) {
 			// "Reset to automatic": drop the stored poster so it is re-fetched below.
-			delete_post_meta( $post_id, '_xrv_local_thumb_id' );
+			delete_post_meta( $post_id, '_xrvgal_local_thumb_id' );
 		}
-		$thumb_id    = (int) get_post_meta( $post_id, '_xrv_local_thumb_id', true );
+		$thumb_id    = (int) get_post_meta( $post_id, '_xrvgal_local_thumb_id', true );
 		$needs_thumb = $id !== '' && 'file' !== $provider && ( $thumb_id === 0 || $new_id !== $old_id );
 		if ( $needs_thumb ) {
 			// YouTube has predictable ID-based poster URLs; the other hosts return a thumbnail_url via
 			// oEmbed (no third-party thumbnail relay). Self-hosted files have no remote poster, so the
 			// editor's uploaded poster (or the site default) stands in.
 			$cands  = ( 'youtube' === $provider )
-				? xrv_thumb_candidates( $id, 'youtube', false !== strpos( $source_url, '/shorts/' ) )
+				? xrvgal_thumb_candidates( $id, 'youtube', false !== strpos( $source_url, '/shorts/' ) )
 				: ( ! empty( $oembed['thumbnail_url'] ) ? array( $oembed['thumbnail_url'] ) : array() );
-			$attach = xrv_sideload_thumbnail( $post_id, $id, $provider, $cands );
+			$attach = xrvgal_sideload_thumbnail( $post_id, $id, $provider, $cands );
 			if ( ! is_wp_error( $attach ) ) {
-				update_post_meta( $post_id, '_xrv_local_thumb_id', (int) $attach );
+				update_post_meta( $post_id, '_xrvgal_local_thumb_id', (int) $attach );
 				set_post_thumbnail( $post_id, (int) $attach );
 			}
 			// On WP_Error the editor's manually uploaded featured image (if any) remains the poster fallback.
@@ -4528,11 +4678,11 @@ function xrv_save_meta( $post_id, $post ) {
 	}
 
 	// Optional separate mobile poster (manual only; never auto-fetched). Stored when set, cleared when removed.
-	$mobile_thumb = isset( $_POST['_xrv_mobile_thumb_id'] ) ? max( 0, (int) wp_unslash( $_POST['_xrv_mobile_thumb_id'] ) ) : 0;
+	$mobile_thumb = isset( $_POST['_xrvgal_mobile_thumb_id'] ) ? max( 0, (int) wp_unslash( $_POST['_xrvgal_mobile_thumb_id'] ) ) : 0;
 	if ( $mobile_thumb > 0 ) {
-		update_post_meta( $post_id, '_xrv_mobile_thumb_id', $mobile_thumb );
+		update_post_meta( $post_id, '_xrvgal_mobile_thumb_id', $mobile_thumb );
 	} else {
-		delete_post_meta( $post_id, '_xrv_mobile_thumb_id' );
+		delete_post_meta( $post_id, '_xrvgal_mobile_thumb_id' );
 	}
 }
 
@@ -4545,32 +4695,142 @@ function xrv_save_meta( $post_id, $post ) {
  *     saveable and giving the editor instant feedback. It NEVER overwrites a title the editor has typed,
  *     and works in both the block editor (wp.data) and the classic editor (#title input).
  * ------------------------------------------------------------------------------------------------- */
-add_action( 'admin_enqueue_scripts', 'xrv_admin_autotitle_assets' );
-function xrv_admin_autotitle_assets( $hook ) {
+/* The brand stylesheet and the small script behind each XRV admin screen. Every other admin page is left alone. */
+add_action( 'admin_enqueue_scripts', 'xrvgal_admin_ui_assets' );
+function xrvgal_admin_ui_assets( $hook ) {
+	$screen = get_current_screen();
+	$type   = ( $screen && in_array( $hook, array( 'post.php', 'post-new.php' ), true ) ) ? $screen->post_type : '';
+	$css    = xrvgal_admin_css();
+	if ( 'xroad_video' === $type ) {
+		$js = xrvgal_metabox_js();
+	} elseif ( 'xrvgal_collection' === $type ) {
+		$js   = xrvgal_c_build_js();
+		$css .= "\n" . xrvgal_c_build_styles();
+	} elseif ( isset( $GLOBALS['xrvgal_settings_hook'] ) && $hook === $GLOBALS['xrvgal_settings_hook'] ) {
+		$js = xrvgal_settings_js();
+	} elseif ( isset( $GLOBALS['xrvgal_import_hook'] ) && $hook === $GLOBALS['xrvgal_import_hook'] ) {
+		$data = array( 'ajax' => admin_url( 'admin-ajax.php' ), 'nonce' => wp_create_nonce( 'xrvgal_import' ) );
+		$js   = 'window.xrvgalImport = ' . wp_json_encode( $data ) . ";\n" . xrvgal_import_inline_js();
+	} else {
+		return;
+	}
+	wp_register_style( 'xrvgal-admin-ui', false, array(), XRVGAL_VERSION );
+	wp_add_inline_style( 'xrvgal-admin-ui', $css );
+	wp_enqueue_style( 'xrvgal-admin-ui' );
+	wp_register_script( 'xrvgal-admin-ui', false, array(), XRVGAL_VERSION, true );
+	wp_add_inline_script( 'xrvgal-admin-ui', $js );
+	wp_enqueue_script( 'xrvgal-admin-ui' );
+}
+
+/* The video editor: the minutes:seconds to ISO converter and the two opt-in field reveals. With JavaScript off,
+ * the ISO field is still typeable and revealed fields default open when set. */
+function xrvgal_metabox_js() {
+	return <<<'JS'
+(function(){
+	function toIso(v){
+		v=(v||'').trim(); if(!v) return '';
+		var p=v.split(':'); for(var i=0;i<p.length;i++){ if(p[i]===''||isNaN(+p[i])) return ''; p[i]=parseInt(p[i],10); }
+		var h=0,m=0,s=0;
+		if(p.length===3){ h=p[0]; m=p[1]; s=p[2]; }
+		else if(p.length===2){ m=p[0]; s=p[1]; }
+		else { m=p[0]; }
+		m+=Math.floor(s/60); s=s%60; h+=Math.floor(m/60); m=m%60;
+		var o='PT'; if(h)o+=h+'H'; if(m)o+=m+'M'; if(s||(!h&&!m))o+=s+'S'; return o;
+	}
+	var human=document.getElementById('xrv-dur-human'), iso=document.getElementById('_xrvgal_duration_iso');
+	if(human&&iso){ human.addEventListener('input',function(){ var v=toIso(human.value); if(v) iso.value=v; }); }
+	function toggle(cbId, fieldId){ var cb=document.getElementById(cbId), f=document.getElementById(fieldId); if(cb&&f){ cb.addEventListener('change',function(){ f.style.display=cb.checked?'':'none'; }); } }
+	toggle('xrv-mob-toggle','xrv-mob-field');
+	toggle('xrv-watch-toggle','xrv-watch-slug');
+})();
+JS;
+}
+
+/* The Settings screen: the section menu's highlight and the "Run edge check" button. */
+function xrvgal_settings_js() {
+	return <<<'JS'
+/* Scroll-spy: highlight the nav pill for the section currently in view. */
+(function(){
+	var nav=document.querySelector('.xrv-settings .xrv-nav'); if(!nav||!('IntersectionObserver' in window)) return;
+	var links={}, secs=[];
+	nav.querySelectorAll('a[href^="#"]').forEach(function(a){ var id=a.getAttribute('href').slice(1); links[id]=a; var s=document.getElementById(id); if(s) secs.push(s); });
+	var io=new IntersectionObserver(function(es){ es.forEach(function(e){ if(e.isIntersecting){ Object.keys(links).forEach(function(k){ links[k].classList.toggle('is-active', k===e.target.id); }); } }); }, { rootMargin:'-55% 0px -42% 0px', threshold:0 });
+	secs.forEach(function(s){ io.observe(s); });
+})();
+(function(){
+	var root = document.getElementById('xrv-edge'); if(!root) return;
+	var go = document.getElementById('xrv-edge-go'), out = document.getElementById('xrv-edge-out'), url = root.getAttribute('data-url');
+	function flag(cc){ try{ return cc.replace(/./g, function(c){ return String.fromCodePoint(127397 + c.toUpperCase().charCodeAt(0)); }); }catch(e){ return '🌐'; } }
+	function rname(cc){ try{ return new Intl.DisplayNames(['en'],{type:'region'}).of(cc) || cc; }catch(e){ return cc; } }
+	function bucket(ms){ return ms < 50 ? 'fast' : (ms <= 150 ? 'mid' : 'slow'); }
+	var LBL = { fast:'under 50 ms', mid:'50–150 ms', slow:'over 150 ms' };
+	function countUp(el, to){ var s=null; (function step(t){ if(s===null)s=t; var p=Math.min(1,(t-s)/600); el.textContent=Math.round(p*to); if(p<1) requestAnimationFrame(step); })(performance.now()); }
+	function guessUI(){
+		out.hidden = false;
+		out.innerHTML = '<div class="xrv-edge-guess"><p style="margin:0 0 6px"><strong>Guess:</strong> how fast will the edge answer?</p>'
+			+ '<button type="button" class="button" data-g="fast">Under 50 ms</button>'
+			+ '<button type="button" class="button" data-g="mid">50&ndash;150 ms</button>'
+			+ '<button type="button" class="button" data-g="slow">Over 150 ms</button></div>';
+		Array.prototype.forEach.call(out.querySelectorAll('[data-g]'), function(b){ b.addEventListener('click', function(){ run(b.getAttribute('data-g')); }); });
+	}
+	function run(guess){
+		out.innerHTML = '<p class="description">Pinging the edge&hellip;</p>';
+		var t0 = performance.now();
+		fetch(url, { credentials:'same-origin', cache:'no-store' }).then(function(r){ return r.json(); }).then(function(d){
+			reveal(d || {}, Math.max(1, Math.round(performance.now() - t0)), guess);
+		}).catch(function(){ out.innerHTML = '<p style="color:#b32d2e">Could not reach the region endpoint &mdash; check that the REST API is reachable.</p>'; });
+	}
+	function reveal(d, ms, guess){
+		var cc = d.country || '', hit = (guess === bucket(ms));
+		var who = cc ? (flag(cc) + ' <strong>' + rname(cc) + '</strong>') : '<strong>no region header on this server yet</strong>';
+		out.innerHTML =
+			'<div class="xrv-edge-result">'
+			+ '<p style="margin:0 0 4px"><span class="xrv-edge-flag">' + (cc?flag(cc):'🌐') + '</span> &nbsp; live edge check answered in <span class="xrv-edge-ms" id="xrv-edge-n">0</span> ms</p>'
+			+ '<p class="description" style="margin:0 0 10px">You guessed ' + LBL[guess] + '. ' + (hit?'Nailed it.':'Not quite.') + ' Detected: ' + who + '. <em>This pinged the endpoint once to prove it is live; in production XRV adds no calls at all.</em></p>'
+			+ '<div class="xrv-edge-duel">'
+			+   '<div class="xrv-edge-row"><span><strong>XRV</strong></span><span><span class="xrv-edge-bar xrv-edge-bar--xrv"></span>0 extra calls/view &middot; 0 cookies &middot; cache intact</span></div>'
+			+   '<div class="xrv-edge-row"><span>Typical geo-IP plugin</span><span><span class="xrv-edge-bar xrv-edge-bar--them"></span>1 third-party call/view &middot; sets a cookie &middot; ~150 ms &middot; breaks cache</span></div>'
+			+ '</div>'
+			+ '<div class="xrv-edge-chips">'
+			+   (cc ? '<span class="xrv-edge-chip">0 third-party calls</span><span class="xrv-edge-chip">0 cookies set</span><span class="xrv-edge-chip">page still cached</span>'
+				   : '<span class="xrv-edge-chip xrv-edge-chip--warn">No region header &mdash; turn on Cloudflare &rarr; Managed Transforms &rarr; visitor location headers (one toggle)</span>')
+			+ '</div>'
+			+ '<p style="margin:10px 0 0"><button type="button" class="button-link" id="xrv-edge-again" style="color:var(--xr-purple)">Check again &#8635;</button></p>'
+			+ '</div>';
+		countUp(document.getElementById('xrv-edge-n'), ms);
+		document.getElementById('xrv-edge-again').addEventListener('click', guessUI);
+	}
+	go.addEventListener('click', guessUI);
+})();
+JS;
+}
+
+add_action( 'admin_enqueue_scripts', 'xrvgal_admin_autotitle_assets' );
+function xrvgal_admin_autotitle_assets( $hook ) {
 	$screen     = get_current_screen();
 	$is_edit    = in_array( $hook, array( 'post.php', 'post-new.php' ), true ) && $screen && 'xroad_video' === $screen->post_type;
-	$is_settings = isset( $GLOBALS['xrv_settings_hook'] ) && $hook === $GLOBALS['xrv_settings_hook'];
+	$is_settings = isset( $GLOBALS['xrvgal_settings_hook'] ) && $hook === $GLOBALS['xrvgal_settings_hook'];
 	if ( ! $is_edit && ! $is_settings ) {
 		return;
 	}
 
 	if ( $is_edit ) {
 		// Dependency-only handle (false src) so we can attach inline JS that runs after these cores load.
-		wp_register_script( 'xrv-admin', false, array( 'wp-api-fetch', 'wp-dom-ready', 'wp-data' ), XRV_VERSION, true );
-		wp_enqueue_script( 'xrv-admin' );
-		wp_add_inline_script( 'xrv-admin', xrv_admin_autotitle_js() );
+		wp_register_script( 'xrvgal-admin', false, array( 'wp-api-fetch', 'wp-dom-ready', 'wp-data' ), XRVGAL_VERSION, true );
+		wp_enqueue_script( 'xrvgal-admin' );
+		wp_add_inline_script( 'xrvgal-admin', xrvgal_admin_autotitle_js() );
 	}
 
 	// Poster media picker (per-video meta box AND the Settings default). Attaches to core's media-editor
 	// handle so wp.media is guaranteed loaded; the script no-ops if it somehow is not.
 	wp_enqueue_media();
-	wp_add_inline_script( 'media-editor', xrv_media_picker_js() );
+	wp_add_inline_script( 'media-editor', xrvgal_media_picker_js() );
 }
 
 /* Reusable WordPress media-library picker for any `.xrv-media-field` (hidden `.xrv-media-id` + optional
  * `.xrv-media-custom` flag + `.xrv-media-preview` + pick/clear buttons). Used by the video meta box and
  * the Settings default-poster control. Admin-only; never enqueued on the front end. */
-function xrv_media_picker_js() {
+function xrvgal_media_picker_js() {
 	return <<<'JS'
 (function(){
 	if(!window.wp || !wp.media) return;
@@ -4608,8 +4868,8 @@ function xrv_media_picker_js() {
 				var frame = wp.media({ title:'Choose a video file', button:{ text:'Use this video' }, multiple:false, library:{ type:'video' } }); // self-hosted MP4/WebM: one file at a time (multiple:false) — one video per post
 				frame.on('select', function(){
 					var a = frame.state().get('selection').first().toJSON();
-					var u = document.getElementById('_xrv_source_url'); if(u){ u.value = a.url; }
-					var p = document.getElementById('_xrv_provider'); if(p){ p.value = 'file'; }
+					var u = document.getElementById('_xrvgal_source_url'); if(u){ u.value = a.url; }
+					var p = document.getElementById('_xrvgal_provider'); if(p){ p.value = 'file'; }
 				});
 				frame.open();
 			});
@@ -4631,12 +4891,12 @@ function xrv_media_picker_js() {
 JS;
 }
 
-function xrv_admin_autotitle_js() {
+function xrvgal_admin_autotitle_js() {
 	return <<<'JS'
 (function(){
 	function ready(fn){ if(document.readyState!=='loading'){ fn(); } else { document.addEventListener('DOMContentLoaded', fn); } }
 	ready(function(){
-		var input = document.getElementById('_xrv_source_url');
+		var input = document.getElementById('_xrvgal_source_url');
 		if(!input) return;
 		var busy = false, lastUrl = '';
 
@@ -4686,22 +4946,22 @@ JS;
  *       Tier 2 (optional free YouTube Data API key): pull an entire channel or playlist by URL AND
  *               fill rich metadata (duration, upload date, description) for full VideoObject schema.
  *     Flow: Source -> dry-run Preview (new vs. already-in-library) -> skip/overwrite confirmation ->
- *     batched AJAX import with a progress bar. Reuses xrv_extract_video_id / xrv_fetch_oembed /
- *     xrv_sideload_thumbnail. No WPCode, no SSH, no external dependency.
+ *     batched AJAX import with a progress bar. Reuses xrvgal_extract_video_id / xrvgal_fetch_oembed /
+ *     xrvgal_sideload_thumbnail. No WPCode, no SSH, no external dependency.
  * ================================================================================================= */
 
-add_action( 'admin_menu', 'xrv_register_import_page' );
-function xrv_register_import_page() {
-	add_submenu_page( 'edit.php?post_type=xroad_video', 'Import Videos', 'Import', 'edit_others_posts', 'xrv-import', 'xrv_render_import_page' );
+add_action( 'admin_menu', 'xrvgal_register_import_page' );
+function xrvgal_register_import_page() {
+	$GLOBALS['xrvgal_import_hook'] = add_submenu_page( 'edit.php?post_type=xroad_video', 'Import Videos', 'Import', 'edit_others_posts', 'xrvgal-import', 'xrvgal_render_import_page' );
 }
 
 /* =================================================================================================
  * 9d. SETTINGS  (Videos -> Settings): site-wide DEFAULTS for every gallery + the YouTube API key.
- *     Shortcode/block attributes ALWAYS override these (see xrv_render). Lets a non-technical admin set
+ *     Shortcode/block attributes ALWAYS override these (see xrvgal_render). Lets a non-technical admin set
  *     compliance (consent) and browse defaults once, instead of remembering per-shortcode attributes.
  * ================================================================================================= */
 
-function xrv_settings_defaults() {
+function xrvgal_settings_defaults() {
 	return array(
 		'consent_notice'  => 'off',
 		'consent_categories' => 'functional', // 2.12.0, cmp mode: banner categories that must ALL be granted for one-click play
@@ -4709,7 +4969,7 @@ function xrv_settings_defaults() {
 		'consent_button'  => 'Load video',
 		'consent_decline' => 'No thanks',
 		'privacy_url'     => '',
-		'playback'        => 'lightbox', // lightbox (all) | lightbox-desktop | lightbox-mobile | inline — see xrv_render
+		'playback'        => 'lightbox', // lightbox (all) | lightbox-desktop | lightbox-mobile | inline — see xrvgal_render
 		'lightbox_details' => 1,         // show title + relative date + collapsible description inside the lightbox
 		'filter_ui'       => 'select',
 		'card_meta'       => 'full',
@@ -4753,22 +5013,22 @@ function xrv_settings_defaults() {
 		'video_sitemap'      => 0,           // serve /xrv-video-sitemap.xml and list it in robots.txt
 	);
 }
-function xrv_get_settings() {
-	return wp_parse_args( (array) get_option( 'xrv_settings', array() ), xrv_settings_defaults() );
+function xrvgal_get_settings() {
+	return wp_parse_args( (array) get_option( 'xrvgal_settings', array() ), xrvgal_settings_defaults() );
 }
 /* 2.11.0: scalar-safe readers for the settings sanitizer. A missing key falls back to its default, and a
  * non-scalar (an array posted by a crafted form or a manifest) counts as missing, so the sanitizer never
  * throws a PHP 8 TypeError and running it twice gives the same result. */
-function xrv_setting_str( $in, $key, $default ) {
+function xrvgal_setting_str( $in, $key, $default ) {
 	return ( isset( $in[ $key ] ) && is_scalar( $in[ $key ] ) ) ? trim( (string) $in[ $key ] ) : (string) $default;
 }
-function xrv_setting_enum( $in, $key, $allowed, $default ) {
-	$v = strtolower( xrv_setting_str( $in, $key, $default ) );
+function xrvgal_setting_enum( $in, $key, $allowed, $default ) {
+	$v = strtolower( xrvgal_setting_str( $in, $key, $default ) );
 	return in_array( $v, $allowed, true ) ? $v : $default;
 }
 /* 2.12.0: a cookie-banner category list ("functional, analytics") as "functional,analytics". Names are
  * reduced to a-z 0-9 _ - (the front end builds a pattern from them); empty falls back to "functional". */
-function xrv_consent_cats( $v ) {
+function xrvgal_consent_cats( $v ) {
 	$v    = is_scalar( $v ) ? strtolower( (string) $v ) : '';
 	$cats = array_unique( array_filter( array_map( function ( $c ) {
 		return preg_replace( '/[^a-z0-9_-]/', '', $c );
@@ -4776,95 +5036,95 @@ function xrv_consent_cats( $v ) {
 	return $cats ? implode( ',', $cats ) : 'functional';
 }
 /* Boolean switch values: '', '0', 'false', 'no', 'off' (any case) and false are off; anything else is on. */
-function xrv_is_off( $v ) {
+function xrvgal_is_off( $v ) {
 	if ( is_bool( $v ) ) { return ! $v; }
 	return ! is_scalar( $v ) || in_array( strtolower( trim( (string) $v ) ), array( '', '0', 'false', 'no', 'off' ), true );
 }
-function xrv_setting_bool( $in, $key, $default ) {
+function xrvgal_setting_bool( $in, $key, $default ) {
 	if ( ! isset( $in[ $key ] ) || ! ( is_scalar( $in[ $key ] ) ) ) { return $default ? 1 : 0; }
-	return xrv_is_off( $in[ $key ] ) ? 0 : 1;
+	return xrvgal_is_off( $in[ $key ] ) ? 0 : 1;
 }
-function xrv_sanitize_settings( $in ) {
-	$d = xrv_settings_defaults(); $in = is_array( $in ) ? $in : array(); $out = array();
-	$out['consent_notice']  = xrv_setting_enum( $in, 'consent_notice', array( 'off', 'strict', 'geo', 'cmp' ), $d['consent_notice'] );
-	$out['consent_categories'] = xrv_consent_cats( xrv_setting_str( $in, 'consent_categories', $d['consent_categories'] ) );
-	$out['consent_text']    = sanitize_text_field( xrv_setting_str( $in, 'consent_text', $d['consent_text'] ) );
-	$out['consent_button']  = sanitize_text_field( xrv_setting_str( $in, 'consent_button', $d['consent_button'] ) );
-	$out['consent_decline'] = sanitize_text_field( xrv_setting_str( $in, 'consent_decline', $d['consent_decline'] ) );
-	$out['privacy_url']     = esc_url_raw( xrv_setting_str( $in, 'privacy_url', '' ) );
-	$out['playback']        = xrv_setting_enum( $in, 'playback', array( 'lightbox', 'lightbox-desktop', 'lightbox-mobile', 'inline' ), $d['playback'] );
-	$out['lightbox_details'] = xrv_setting_bool( $in, 'lightbox_details', $d['lightbox_details'] );
-	$out['filter_ui']       = xrv_setting_enum( $in, 'filter_ui', array( 'select', 'chips' ), $d['filter_ui'] );
-	$out['card_meta']       = xrv_setting_enum( $in, 'card_meta', array( 'full', 'compact', 'title' ), $d['card_meta'] );
-	$out['per_page']        = max( 1, (int) xrv_setting_str( $in, 'per_page', $d['per_page'] ) );
-	$out['load_more']       = max( 1, (int) xrv_setting_str( $in, 'load_more', $d['load_more'] ) );
-	$out['subscribe_url']   = esc_url_raw( xrv_setting_str( $in, 'subscribe_url', '' ) );
-	$out['subscribe_label'] = sanitize_text_field( xrv_setting_str( $in, 'subscribe_label', $d['subscribe_label'] ) );
-	$out['shorts_default']  = xrv_setting_enum( $in, 'shorts_default', array( 'all', 'only', 'hide' ), $d['shorts_default'] );
-	$out['default_thumb_id'] = max( 0, (int) xrv_setting_str( $in, 'default_thumb_id', 0 ) );
+function xrvgal_sanitize_settings( $in ) {
+	$d = xrvgal_settings_defaults(); $in = is_array( $in ) ? $in : array(); $out = array();
+	$out['consent_notice']  = xrvgal_setting_enum( $in, 'consent_notice', array( 'off', 'strict', 'geo', 'cmp' ), $d['consent_notice'] );
+	$out['consent_categories'] = xrvgal_consent_cats( xrvgal_setting_str( $in, 'consent_categories', $d['consent_categories'] ) );
+	$out['consent_text']    = sanitize_text_field( xrvgal_setting_str( $in, 'consent_text', $d['consent_text'] ) );
+	$out['consent_button']  = sanitize_text_field( xrvgal_setting_str( $in, 'consent_button', $d['consent_button'] ) );
+	$out['consent_decline'] = sanitize_text_field( xrvgal_setting_str( $in, 'consent_decline', $d['consent_decline'] ) );
+	$out['privacy_url']     = esc_url_raw( xrvgal_setting_str( $in, 'privacy_url', '' ) );
+	$out['playback']        = xrvgal_setting_enum( $in, 'playback', array( 'lightbox', 'lightbox-desktop', 'lightbox-mobile', 'inline' ), $d['playback'] );
+	$out['lightbox_details'] = xrvgal_setting_bool( $in, 'lightbox_details', $d['lightbox_details'] );
+	$out['filter_ui']       = xrvgal_setting_enum( $in, 'filter_ui', array( 'select', 'chips' ), $d['filter_ui'] );
+	$out['card_meta']       = xrvgal_setting_enum( $in, 'card_meta', array( 'full', 'compact', 'title' ), $d['card_meta'] );
+	$out['per_page']        = max( 1, (int) xrvgal_setting_str( $in, 'per_page', $d['per_page'] ) );
+	$out['load_more']       = max( 1, (int) xrvgal_setting_str( $in, 'load_more', $d['load_more'] ) );
+	$out['subscribe_url']   = esc_url_raw( xrvgal_setting_str( $in, 'subscribe_url', '' ) );
+	$out['subscribe_label'] = sanitize_text_field( xrvgal_setting_str( $in, 'subscribe_label', $d['subscribe_label'] ) );
+	$out['shorts_default']  = xrvgal_setting_enum( $in, 'shorts_default', array( 'all', 'only', 'hide' ), $d['shorts_default'] );
+	$out['default_thumb_id'] = max( 0, (int) xrvgal_setting_str( $in, 'default_thumb_id', 0 ) );
 	// Play-button color combo: only kept while the override is on, so an unrelated save never pins a color
 	// and clobbers a theme's --xrv-primary/--xrv-action brand tokens. The form always posts icon_override
 	// (hidden 0 + checkbox 1) and the flag is now stored; input WITHOUT the key (a 2.10.0 stored value, a
 	// partial array) keeps whatever colors it carries, so a second pass never wipes them.
-	$ic = (string) sanitize_hex_color( xrv_setting_str( $in, 'icon_color', '' ) );
-	$ih = (string) sanitize_hex_color( xrv_setting_str( $in, 'icon_hover', '' ) );
-	$override = isset( $in['icon_override'] ) ? ! xrv_is_off( $in['icon_override'] ) : ( '' !== $ic || '' !== $ih );
+	$ic = (string) sanitize_hex_color( xrvgal_setting_str( $in, 'icon_color', '' ) );
+	$ih = (string) sanitize_hex_color( xrvgal_setting_str( $in, 'icon_hover', '' ) );
+	$override = isset( $in['icon_override'] ) ? ! xrvgal_is_off( $in['icon_override'] ) : ( '' !== $ic || '' !== $ih );
 	$out['icon_override']   = $override ? 1 : 0;
 	$out['icon_color']      = $override ? $ic : '';
 	$out['icon_hover']      = $override ? $ih : '';
-	$out['sync_url']        = esc_url_raw( xrv_setting_str( $in, 'sync_url', '' ) );
-	$out['sync_freq']       = xrv_setting_enum( $in, 'sync_freq', array( 'off', 'hourly', 'daily', 'weekly', 'monthly' ), $d['sync_freq'] );
-	$out['sync_status']     = xrv_setting_enum( $in, 'sync_status', array( 'publish', 'draft' ), $d['sync_status'] );
-	$out['sync_max']        = min( 50, max( 1, (int) xrv_setting_str( $in, 'sync_max', $d['sync_max'] ) ) );
+	$out['sync_url']        = esc_url_raw( xrvgal_setting_str( $in, 'sync_url', '' ) );
+	$out['sync_freq']       = xrvgal_setting_enum( $in, 'sync_freq', array( 'off', 'hourly', 'daily', 'weekly', 'monthly' ), $d['sync_freq'] );
+	$out['sync_status']     = xrvgal_setting_enum( $in, 'sync_status', array( 'publish', 'draft' ), $d['sync_status'] );
+	$out['sync_max']        = min( 50, max( 1, (int) xrvgal_setting_str( $in, 'sync_max', $d['sync_max'] ) ) );
 	// 2.11.0 keys.
-	$out['hover_style']        = xrv_setting_enum( $in, 'hover_style', array( 'zoom', 'dim', 'none' ), $d['hover_style'] );
-	$out['card_align']         = xrv_setting_enum( $in, 'card_align', array( 'auto', 'left', 'center' ), $d['card_align'] );
-	$out['card_date']          = xrv_setting_bool( $in, 'card_date', $d['card_date'] );
-	$out['title_play']         = xrv_setting_bool( $in, 'title_play', $d['title_play'] );
-	$out['watch_button']       = xrv_setting_bool( $in, 'watch_button', $d['watch_button'] );
-	$out['desc_chars']         = min( 2000, max( 0, (int) xrv_setting_str( $in, 'desc_chars', $d['desc_chars'] ) ) );
-	$out['show_duration']      = xrv_setting_bool( $in, 'show_duration', $d['show_duration'] );
-	$out['subscribe_icon']     = xrv_setting_enum( $in, 'subscribe_icon', array( 'brand', 'mono' ), $d['subscribe_icon'] );
-	$out['lightbox_desc']      = xrv_setting_enum( $in, 'lightbox_desc', array( 'collapsed', 'full' ), $d['lightbox_desc'] );
-	$out['lightbox_page_link'] = xrv_setting_bool( $in, 'lightbox_page_link', $d['lightbox_page_link'] );
-	$out['thumb_link']         = xrv_setting_enum( $in, 'thumb_link', array( 'none', 'watch' ), $d['thumb_link'] );
-	$out['orderby']            = xrv_setting_enum( $in, 'orderby', array( 'curated', 'newest', 'oldest', 'title' ), $d['orderby'] );
-	$out['preconnect']         = xrv_setting_bool( $in, 'preconnect', $d['preconnect'] );
-	$out['dedicated_status']   = (int) xrv_setting_enum( $in, 'dedicated_status', array( '301', '302' ), (string) $d['dedicated_status'] );
-	$out['watch_meta']         = xrv_setting_enum( $in, 'watch_meta', array( 'full', 'compact', 'title' ), $d['watch_meta'] );
-	$out['watch_desc']         = xrv_setting_enum( $in, 'watch_desc', array( 'plain', 'rich' ), $d['watch_desc'] );
+	$out['hover_style']        = xrvgal_setting_enum( $in, 'hover_style', array( 'zoom', 'dim', 'none' ), $d['hover_style'] );
+	$out['card_align']         = xrvgal_setting_enum( $in, 'card_align', array( 'auto', 'left', 'center' ), $d['card_align'] );
+	$out['card_date']          = xrvgal_setting_bool( $in, 'card_date', $d['card_date'] );
+	$out['title_play']         = xrvgal_setting_bool( $in, 'title_play', $d['title_play'] );
+	$out['watch_button']       = xrvgal_setting_bool( $in, 'watch_button', $d['watch_button'] );
+	$out['desc_chars']         = min( 2000, max( 0, (int) xrvgal_setting_str( $in, 'desc_chars', $d['desc_chars'] ) ) );
+	$out['show_duration']      = xrvgal_setting_bool( $in, 'show_duration', $d['show_duration'] );
+	$out['subscribe_icon']     = xrvgal_setting_enum( $in, 'subscribe_icon', array( 'brand', 'mono' ), $d['subscribe_icon'] );
+	$out['lightbox_desc']      = xrvgal_setting_enum( $in, 'lightbox_desc', array( 'collapsed', 'full' ), $d['lightbox_desc'] );
+	$out['lightbox_page_link'] = xrvgal_setting_bool( $in, 'lightbox_page_link', $d['lightbox_page_link'] );
+	$out['thumb_link']         = xrvgal_setting_enum( $in, 'thumb_link', array( 'none', 'watch' ), $d['thumb_link'] );
+	$out['orderby']            = xrvgal_setting_enum( $in, 'orderby', array( 'curated', 'newest', 'oldest', 'title' ), $d['orderby'] );
+	$out['preconnect']         = xrvgal_setting_bool( $in, 'preconnect', $d['preconnect'] );
+	$out['dedicated_status']   = (int) xrvgal_setting_enum( $in, 'dedicated_status', array( '301', '302' ), (string) $d['dedicated_status'] );
+	$out['watch_meta']         = xrvgal_setting_enum( $in, 'watch_meta', array( 'full', 'compact', 'title' ), $d['watch_meta'] );
+	$out['watch_desc']         = xrvgal_setting_enum( $in, 'watch_desc', array( 'plain', 'rich' ), $d['watch_desc'] );
 	// 2.16.0 keys.
-	$out['chapters_auto']      = xrv_setting_bool( $in, 'chapters_auto', $d['chapters_auto'] );
-	$out['watch_chapters']     = xrv_setting_bool( $in, 'watch_chapters', $d['watch_chapters'] );
-	$out['track_progress']     = xrv_setting_bool( $in, 'track_progress', $d['track_progress'] );
-	$out['cta_when']           = xrv_setting_enum( $in, 'cta_when', array( 'off', 'below', 'end', 'both' ), $d['cta_when'] );
-	$out['cta_label']          = sanitize_text_field( xrv_setting_str( $in, 'cta_label', $d['cta_label'] ) );
-	$out['cta_url']            = esc_url_raw( xrv_setting_str( $in, 'cta_url', '' ) );
-	$out['video_sitemap']      = xrv_setting_bool( $in, 'video_sitemap', $d['video_sitemap'] );
-	$since = xrv_setting_str( $in, 'sync_since', '' );
-	$out['sync_since']         = ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $since ) && '' !== xrv_normalize_ymd( $since ) ) ? $since : '';
+	$out['chapters_auto']      = xrvgal_setting_bool( $in, 'chapters_auto', $d['chapters_auto'] );
+	$out['watch_chapters']     = xrvgal_setting_bool( $in, 'watch_chapters', $d['watch_chapters'] );
+	$out['track_progress']     = xrvgal_setting_bool( $in, 'track_progress', $d['track_progress'] );
+	$out['cta_when']           = xrvgal_setting_enum( $in, 'cta_when', array( 'off', 'below', 'end', 'both' ), $d['cta_when'] );
+	$out['cta_label']          = sanitize_text_field( xrvgal_setting_str( $in, 'cta_label', $d['cta_label'] ) );
+	$out['cta_url']            = esc_url_raw( xrvgal_setting_str( $in, 'cta_url', '' ) );
+	$out['video_sitemap']      = xrvgal_setting_bool( $in, 'video_sitemap', $d['video_sitemap'] );
+	$since = xrvgal_setting_str( $in, 'sync_since', '' );
+	$out['sync_since']         = ( preg_match( '/^\d{4}-\d{2}-\d{2}$/', $since ) && '' !== xrvgal_normalize_ymd( $since ) ) ? $since : '';
 	return $out;
 }
 /* 2.11.0: the one way to write a PARTIAL settings array (the WP-CLI apply / rollback path, a migration, a
  * theme). Merges onto the stored settings, then sanitizes the whole set, so keys the caller did not name
  * keep their current values instead of falling back to defaults. */
-function xrv_settings_prepare( $partial ) {
-	return xrv_sanitize_settings( array_merge( xrv_get_settings(), is_array( $partial ) ? $partial : array() ) );
+function xrvgal_settings_prepare( $partial ) {
+	return xrvgal_sanitize_settings( array_merge( xrvgal_get_settings(), is_array( $partial ) ? $partial : array() ) );
 }
-add_action( 'admin_init', 'xrv_register_settings' );
-function xrv_register_settings() {
-	register_setting( 'xrv_settings_group', 'xrv_settings', array( 'type' => 'array', 'sanitize_callback' => 'xrv_sanitize_settings' ) );
-	register_setting( 'xrv_settings_group', 'xrv_yt_api_key', array( 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ) );
+add_action( 'admin_init', 'xrvgal_register_settings' );
+function xrvgal_register_settings() {
+	register_setting( 'xrvgal_settings_group', 'xrvgal_settings', array( 'type' => 'array', 'sanitize_callback' => 'xrvgal_sanitize_settings' ) );
+	register_setting( 'xrvgal_settings_group', 'xrvgal_yt_api_key', array( 'type' => 'string', 'sanitize_callback' => 'sanitize_text_field' ) );
 }
-add_action( 'admin_menu', 'xrv_register_settings_page' );
-function xrv_register_settings_page() {
-	$GLOBALS['xrv_settings_hook'] = add_submenu_page( 'edit.php?post_type=xroad_video', 'XRV Settings', 'Settings', 'manage_options', 'xrv-settings', 'xrv_render_settings_page' );
+add_action( 'admin_menu', 'xrvgal_register_settings_page' );
+function xrvgal_register_settings_page() {
+	$GLOBALS['xrvgal_settings_hook'] = add_submenu_page( 'edit.php?post_type=xroad_video', 'XRV Settings', 'Settings', 'manage_options', 'xrvgal-settings', 'xrvgal_render_settings_page' );
 }
 
 /* =================================================================================================
  * 9e. CHANNEL AUTO-SYNC  (poll a channel/playlist for new uploads — on a schedule or on demand)
  *     Reuses the importer's YouTube Data API helpers. Only ADDS videos whose ID is not already in the
- *     library (dedup on _xrv_video_id), so a run is always idempotent and safe. Requires the API key
+ *     library (dedup on _xrvgal_video_id), so a run is always idempotent and safe. Requires the API key
  *     (the only supported way to enumerate a channel's latest uploads). WP-Cron drives the schedule;
  *     "Sync now" runs it on demand. New videos publish or stay draft per the Settings choice.
  * ================================================================================================= */
@@ -4874,13 +5134,13 @@ function xrv_register_settings_page() {
  * one row in the options table, taken with INSERT IGNORE on the unique option_name, so two processes can
  * never both take a free lock (add_option() is not atomic: it upserts). The value names the owner (a CLI
  * run id or a sync token), the command, and a heartbeat the owner refreshes per record. A lock whose
- * heartbeat is older than the stale window (15 minutes, filter xrv_lock_stale_after) can be taken over,
+ * heartbeat is older than the stale window (15 minutes, filter xrvgal_lock_stale_after) can be taken over,
  * so a killed SSH session never wedges sync or the next run. Read straight from the database (never the
  * object cache) so a persistent cache cannot hide a live lock.
  * ------------------------------------------------------------------------------------------------- */
-function xrv_lock_read() {
+function xrvgal_lock_read() {
 	global $wpdb;
-	$raw = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'xrv_lock' ) );
+	$raw = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'xrvgal_lock' ) );
 	if ( null === $raw ) {
 		return null;
 	}
@@ -4890,53 +5150,53 @@ function xrv_lock_read() {
 
 /* Take the lock. Returns true (taken, or already ours: a resumed run keeps its run id) or the holder's
  * array {owner, cmd, started, heartbeat} when someone else holds a live lock. */
-function xrv_lock_acquire( $owner, $cmd = '' ) {
+function xrvgal_lock_acquire( $owner, $cmd = '' ) {
 	global $wpdb;
 	$owner = (string) $owner;
 	$now   = time();
 	$val   = wp_json_encode( array( 'owner' => $owner, 'cmd' => (string) $cmd, 'started' => $now, 'heartbeat' => $now ) );
-	if ( 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrv_lock', $val ) ) ) {
+	if ( 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrvgal_lock', $val ) ) ) {
 		return true;
 	}
-	$cur = xrv_lock_read();
+	$cur = xrvgal_lock_read();
 	if ( null === $cur ) { // released between our INSERT and the read: try once more
-		return 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrv_lock', $val ) ) ? true : (array) xrv_lock_read();
+		return 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrvgal_lock', $val ) ) ? true : (array) xrvgal_lock_read();
 	}
 	if ( $owner === (string) $cur['owner'] ) {
-		xrv_lock_heartbeat( $owner );
+		xrvgal_lock_heartbeat( $owner );
 		return true;
 	}
-	$stale = (int) apply_filters( 'xrv_lock_stale_after', 15 * MINUTE_IN_SECONDS );
+	$stale = (int) apply_filters( 'xrvgal_lock_stale_after', 15 * MINUTE_IN_SECONDS );
 	if ( ( $now - (int) $cur['heartbeat'] ) < $stale ) {
 		return $cur;
 	}
 	// Stale: delete only the exact row we judged stale (a live owner's heartbeat changes it), then insert.
-	$old = isset( $cur['raw'] ) ? $cur['raw'] : (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'xrv_lock' ) );
-	$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", 'xrv_lock', $old ) );
-	return 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrv_lock', $val ) ) ? true : (array) xrv_lock_read();
+	$old = isset( $cur['raw'] ) ? $cur['raw'] : (string) $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'xrvgal_lock' ) );
+	$wpdb->query( $wpdb->prepare( "DELETE FROM {$wpdb->options} WHERE option_name = %s AND option_value = %s", 'xrvgal_lock', $old ) );
+	return 1 === (int) $wpdb->query( $wpdb->prepare( "INSERT IGNORE INTO {$wpdb->options} (option_name, option_value, autoload) VALUES (%s, %s, 'no')", 'xrvgal_lock', $val ) ) ? true : (array) xrvgal_lock_read();
 }
 
 /* Refresh the heartbeat. Returns false when the caller no longer owns the lock (it was taken over). */
-function xrv_lock_heartbeat( $owner ) {
+function xrvgal_lock_heartbeat( $owner ) {
 	global $wpdb;
-	$cur = xrv_lock_read();
+	$cur = xrvgal_lock_read();
 	if ( ! is_array( $cur ) || (string) $owner !== (string) $cur['owner'] ) {
 		return false;
 	}
 	unset( $cur['raw'] );
 	$cur['heartbeat'] = time();
-	$wpdb->update( $wpdb->options, array( 'option_value' => wp_json_encode( $cur ) ), array( 'option_name' => 'xrv_lock' ) );
+	$wpdb->update( $wpdb->options, array( 'option_value' => wp_json_encode( $cur ) ), array( 'option_name' => 'xrvgal_lock' ) );
 	return true;
 }
 
 /* Release the lock, only if the caller owns it. */
-function xrv_lock_release( $owner ) {
+function xrvgal_lock_release( $owner ) {
 	global $wpdb;
-	$cur = xrv_lock_read();
+	$cur = xrvgal_lock_read();
 	if ( ! is_array( $cur ) || (string) $owner !== (string) $cur['owner'] ) {
 		return false;
 	}
-	$wpdb->delete( $wpdb->options, array( 'option_name' => 'xrv_lock' ) );
+	$wpdb->delete( $wpdb->options, array( 'option_name' => 'xrvgal_lock' ) );
 	return true;
 }
 
@@ -4945,60 +5205,60 @@ function xrv_lock_release( $owner ) {
  * time. The run heartbeats the lock per inserted video and releases it in a finally block; a run that dies
  * mid-way leaves a lock the next run takes over once it is stale. When another writer holds the lock the
  * run does nothing and returns the last stored result untouched: a busy result is never written to
- * xrv_sync_last. Pass $report_busy = true (Sync now) to get a WP_Error naming the holder instead. Cron
+ * xrvgal_sync_last. Pass $report_busy = true (Sync now) to get a WP_Error naming the holder instead. Cron
  * passes '' here, which is not true, so a scheduled run always gets the stored result. */
-function xrv_sync_run( $report_busy = false ) {
+function xrvgal_sync_run( $report_busy = false ) {
 	$owner = 'sync-' . time() . '-' . wp_generate_password( 6, false );
-	$got   = xrv_lock_acquire( $owner, 'sync' );
+	$got   = xrvgal_lock_acquire( $owner, 'sync' );
 	if ( true !== $got ) {
 		if ( true === $report_busy ) {
-			return new WP_Error( 'xrv_sync_busy', __( 'Another sync or WP-CLI run is changing the library right now.', 'xrv-video-gallery' ), is_array( $got ) ? $got : array() );
+			return new WP_Error( 'xrvgal_sync_busy', __( 'Another sync or WP-CLI run is changing the library right now.', 'xrv-video-gallery' ), is_array( $got ) ? $got : array() );
 		}
-		$last = get_option( 'xrv_sync_last', array() );
+		$last = get_option( 'xrvgal_sync_last', array() );
 		return is_array( $last ) ? $last : array();
 	}
 	try {
-		$res = xrv_sync_perform( $owner );
+		$res = xrvgal_sync_perform( $owner );
 	} finally {
-		xrv_lock_release( $owner );
+		xrvgal_lock_release( $owner );
 	}
 	return $res;
 }
 
-/* The sync engine. Returns (and stores in option xrv_sync_last) a small result array. */
+/* The sync engine. Returns (and stores in option xrvgal_sync_last) a small result array. */
 /* Shared YouTube provider-meta write for the importer and channel sync (both key duration/upload/desc
  * identically). ponytail: was a 6-line copy in each; one field set, one place to change. */
-function xrv_apply_youtube_meta( $pid, $id, $f ) {
-	update_post_meta( $pid, '_xrv_provider', 'youtube' );
-	update_post_meta( $pid, '_xrv_video_id', $id );
+function xrvgal_apply_youtube_meta( $pid, $id, $f ) {
+	update_post_meta( $pid, '_xrvgal_provider', 'youtube' );
+	update_post_meta( $pid, '_xrvgal_video_id', $id );
 	// A Short keeps a /shorts/ source URL: the editor's save re-derives the Short flag from the URL, so a
 	// watch?v= URL here would silently turn the Short back into a 16:9 card on the next manual save.
-	$short = ! empty( $f['is_short'] ) || '1' === (string) get_post_meta( $pid, '_xrv_short', true );
-	update_post_meta( $pid, '_xrv_source_url', xrv_youtube_source_url( $id, $short ) );
-	if ( ! empty( $f['duration'] ) ) { update_post_meta( $pid, '_xrv_duration_iso', sanitize_text_field( $f['duration'] ) ); }
-	$ymd = ! empty( $f['upload'] ) ? xrv_normalize_ymd( sanitize_text_field( $f['upload'] ) ) : '';
-	if ( '' !== $ymd )               { update_post_meta( $pid, '_xrv_upload_date', $ymd ); }
-	if ( ! empty( $f['desc'] ) )     { update_post_meta( $pid, '_xrv_description', xrv_sanitize_multiline( $f['desc'] ) ); }
+	$short = ! empty( $f['is_short'] ) || '1' === (string) get_post_meta( $pid, '_xrvgal_short', true );
+	update_post_meta( $pid, '_xrvgal_source_url', xrvgal_youtube_source_url( $id, $short ) );
+	if ( ! empty( $f['duration'] ) ) { update_post_meta( $pid, '_xrvgal_duration_iso', sanitize_text_field( $f['duration'] ) ); }
+	$ymd = ! empty( $f['upload'] ) ? xrvgal_normalize_ymd( sanitize_text_field( $f['upload'] ) ) : '';
+	if ( '' !== $ymd )               { update_post_meta( $pid, '_xrvgal_upload_date', $ymd ); }
+	if ( ! empty( $f['desc'] ) )     { update_post_meta( $pid, '_xrvgal_description', xrvgal_sanitize_multiline( $f['desc'] ) ); }
 	// Watch page: written only when the import record specified it ('0'/'1'); absent = leave as-is.
 	$wp = isset( $f['watch_page'] ) ? (string) $f['watch_page'] : '';
-	if ( '0' === $wp || '1' === $wp ) { update_post_meta( $pid, '_xrv_watch_page', $wp ); }
+	if ( '0' === $wp || '1' === $wp ) { update_post_meta( $pid, '_xrvgal_watch_page', $wp ); }
 }
 
 /** 2.11.0: the stored source URL for a YouTube video: /shorts/{id} for a Short, else watch?v={id}. */
-function xrv_youtube_source_url( $id, $is_short = false ) {
+function xrvgal_youtube_source_url( $id, $is_short = false ) {
 	return $is_short ? 'https://www.youtube.com/shorts/' . $id : 'https://www.youtube.com/watch?v=' . $id;
 }
 
 /** 2.11.0: flag a video as a Short AND give it the /shorts/ source URL the editor derives the flag from. */
-function xrv_mark_short( $pid, $id ) {
-	update_post_meta( $pid, '_xrv_short', '1' );
-	update_post_meta( $pid, '_xrv_source_url', xrv_youtube_source_url( $id, true ) );
+function xrvgal_mark_short( $pid, $id ) {
+	update_post_meta( $pid, '_xrvgal_short', '1' );
+	update_post_meta( $pid, '_xrvgal_source_url', xrvgal_youtube_source_url( $id, true ) );
 }
 
 /** Detect a Short. The Data API exposes no aspect ratio, so probe the canonical /shorts/ URL: YouTube
  *  303-redirects a non-Short to /watch but serves a Short in place. One HEAD per NEW video, admin-side only.
  *  ponytail: HEAD probe; replace with an API signal if YouTube ever ships one. */
-function xrv_yt_is_short( $id ) {
+function xrvgal_yt_is_short( $id ) {
 	$r = wp_remote_head( 'https://www.youtube.com/shorts/' . rawurlencode( $id ), array( 'redirection' => 0, 'timeout' => 4 ) );
 	return ! is_wp_error( $r ) && 200 === (int) wp_remote_retrieve_response_code( $r );
 }
@@ -5011,17 +5271,17 @@ function xrv_yt_is_short( $id ) {
  *              its response). Nothing is inserted, so the video stays "new" and the next run retries it.
  * An inserted video is dated from publishedAt in the site timezone (post_date) and UTC (post_date_gmt),
  * both clamped to now so a publish never turns into a scheduled post. $owner is the lock token from
- * xrv_sync_run(); the lock is heartbeated per inserted video and the run stops if it was taken over. */
-function xrv_sync_perform( $owner = '' ) {
-	$s   = xrv_get_settings();
-	$key = trim( (string) get_option( 'xrv_yt_api_key', '' ) );
+ * xrvgal_sync_run(); the lock is heartbeated per inserted video and the run stops if it was taken over. */
+function xrvgal_sync_perform( $owner = '' ) {
+	$s   = xrvgal_get_settings();
+	$key = trim( (string) get_option( 'xrvgal_yt_api_key', '' ) );
 	$url = isset( $s['sync_url'] ) ? trim( (string) $s['sync_url'] ) : '';
 	// Every stored result carries every key, success or not, so readers need no isset() guards.
 	$res = array( 'time' => current_time( 'mysql' ), 'ok' => false, 'checked' => 0, 'added' => 0, 'titles' => array(), 'msg' => '', 'skipped' => 0, 'deferred' => 0, 'api_msg' => '' );
 
 	if ( '' === $url ) {
 		$res['msg'] = __( 'Needs a channel or playlist URL.', 'xrv-video-gallery' );
-		update_option( 'xrv_sync_last', $res ); return $res;
+		update_option( 'xrvgal_sync_last', $res ); return $res;
 	}
 
 	// Resolve the source to a playlist of uploads (a ?list= URL is already a playlist), then list it.
@@ -5029,46 +5289,46 @@ function xrv_sync_perform( $owner = '' ) {
 	$max  = min( 50, max( 1, (int) ( isset( $s['sync_max'] ) ? $s['sync_max'] : 25 ) ) );
 	$feed = null;
 	if ( '' === $key ) {
-		$feed = xrv_yt_feed( $url );
+		$feed = xrvgal_yt_feed( $url );
 		$ids  = is_wp_error( $feed ) ? $feed : array_map( 'strval', array_keys( $feed ) );
 	} else {
 		if ( preg_match( '#[?&]list=([A-Za-z0-9_-]+)#', $url, $m ) ) { $playlist = $m[1]; }
-		else { $playlist = xrv_yt_uploads_playlist( $url, $key ); }
-		$ids = is_wp_error( $playlist ) ? $playlist : xrv_yt_playlist_ids( $playlist, $key, $max );
+		else { $playlist = xrvgal_yt_uploads_playlist( $url, $key ); }
+		$ids = is_wp_error( $playlist ) ? $playlist : xrvgal_yt_playlist_ids( $playlist, $key, $max );
 	}
 	if ( is_wp_error( $ids ) ) {
 		$res['msg']     = $ids->get_error_message();
 		$res['api_msg'] = $res['msg'];
-		update_option( 'xrv_sync_last', $res ); return $res;
+		update_option( 'xrvgal_sync_last', $res ); return $res;
 	}
 	$ids            = array_slice( array_values( array_unique( $ids ) ), 0, $max );
 	$res['checked'] = count( $ids );
 
 	// Which of these are not already in the library?
 	global $wpdb;
-	$existing = array_flip( (array) $wpdb->get_col( "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_xrv_video_id'" ) );
+	$existing = array_flip( (array) $wpdb->get_col( "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_xrvgal_video_id'" ) );
 	$new      = array();
 	foreach ( $ids as $id ) { if ( ! isset( $existing[ $id ] ) ) { $new[] = $id; } }
 
 	$inserted = array();
 	if ( $new ) {
-		$meta = null !== $feed ? $feed : xrv_yt_videos_meta( $new, $key );
+		$meta = null !== $feed ? $feed : xrvgal_yt_videos_meta( $new, $key );
 		if ( is_wp_error( $meta ) ) {
 			// Never guess: without details a video used to land titled with its raw ID. Insert nothing.
 			$res['deferred'] = count( $new );
 			$res['api_msg']  = $meta->get_error_message();
 			/* translators: %s: the error message returned by the YouTube Data API. */
 			$res['msg']      = sprintf( __( 'Could not read video details from YouTube (%s). Nothing was added; the new videos will be retried on the next run.', 'xrv-video-gallery' ), $res['api_msg'] );
-			update_option( 'xrv_sync_last', $res ); return $res;
+			update_option( 'xrvgal_sync_last', $res ); return $res;
 		}
 		$status    = 'draft' === strtolower( trim( (string) $s['sync_status'] ) ) ? 'draft' : 'publish';
-		$since     = ( is_string( $s['sync_since'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $s['sync_since'] ) ) ? xrv_normalize_ymd( $s['sync_since'] ) : '';
+		$since     = ( is_string( $s['sync_since'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $s['sync_since'] ) ) ? xrvgal_normalize_ymd( $s['sync_since'] ) : '';
 		$missing   = array();
 		$max_order = (int) $wpdb->get_var( "SELECT MAX(menu_order) FROM {$wpdb->posts} WHERE post_type = 'xroad_video'" );
 
 		foreach ( $new as $i => $id ) {
 			$mv  = isset( $meta[ $id ] ) ? $meta[ $id ] : null;
-			$day = $mv ? xrv_normalize_ymd( (string) $mv['published_at'] ) : ''; // site-local upload day
+			$day = $mv ? xrvgal_normalize_ymd( (string) $mv['published_at'] ) : ''; // site-local upload day
 			if ( '' === $day ) { $missing[] = $id; $res['deferred']++; continue; }
 			$privacy = strtolower( (string) $mv['privacy'] );
 			$upload  = strtolower( (string) $mv['upload_status'] );
@@ -5092,24 +5352,24 @@ function xrv_sync_perform( $owner = '' ) {
 				'post_status'   => $status,
 				'post_title'    => $title,
 				'menu_order'    => $max_order,
-				'post_date'     => xrv_local_date( 'Y-m-d H:i:s', $when ),
+				'post_date'     => xrvgal_local_date( 'Y-m-d H:i:s', $when ),
 				'post_date_gmt' => gmdate( 'Y-m-d H:i:s', $when ),
 			), true );
 			if ( is_wp_error( $pid ) || ! $pid ) { $res['deferred']++; continue; }
 
-			xrv_apply_youtube_meta( $pid, $id, array( 'desc' => $mv['desc'], 'duration' => $mv['duration'], 'upload' => $day ) );
-			update_post_meta( $pid, '_xrv_published_at', gmdate( 'Y-m-d\TH:i:s\Z', $pts ) );
+			xrvgal_apply_youtube_meta( $pid, $id, array( 'desc' => $mv['desc'], 'duration' => $mv['duration'], 'upload' => $day ) );
+			update_post_meta( $pid, '_xrvgal_published_at', gmdate( 'Y-m-d\TH:i:s\Z', $pts ) );
 
-			$short = xrv_yt_is_short( $id );
-			if ( $short ) { xrv_mark_short( $pid, $id ); }
-			$att = xrv_sideload_thumbnail( $pid, $id, 'youtube', $short ? xrv_thumb_candidates( $id, 'youtube', true ) : null );
-			if ( ! is_wp_error( $att ) ) { update_post_meta( $pid, '_xrv_local_thumb_id', (int) $att ); set_post_thumbnail( $pid, (int) $att ); }
+			$short = xrvgal_yt_is_short( $id );
+			if ( $short ) { xrvgal_mark_short( $pid, $id ); }
+			$att = xrvgal_sideload_thumbnail( $pid, $id, 'youtube', $short ? xrvgal_thumb_candidates( $id, 'youtube', true ) : null );
+			if ( ! is_wp_error( $att ) ) { update_post_meta( $pid, '_xrvgal_local_thumb_id', (int) $att ); set_post_thumbnail( $pid, (int) $att ); }
 
 			$res['added']++;
 			$inserted[] = (int) $pid;
 			if ( count( $res['titles'] ) < 10 ) { $res['titles'][] = $title; }
 			// Still ours? A stale-lock takeover means another writer now owns the library: stop, retry the rest.
-			if ( '' !== (string) $owner && ! xrv_lock_heartbeat( $owner ) ) {
+			if ( '' !== (string) $owner && ! xrvgal_lock_heartbeat( $owner ) ) {
 				$res['deferred'] += count( $new ) - $i - 1;
 				$res['msg']       = __( 'Stopped early: another run took over the library lock. The remaining videos will be retried on the next run.', 'xrv-video-gallery' );
 				break;
@@ -5122,17 +5382,17 @@ function xrv_sync_perform( $owner = '' ) {
 	}
 
 	$res['ok'] = true;
-	update_option( 'xrv_sync_last', $res );
+	update_option( 'xrvgal_sync_last', $res );
 	if ( $inserted ) {
 		/** 2.11.0: the library gained videos (post IDs). */
-		do_action( 'xrv_library_changed', $inserted );
+		do_action( 'xrvgal_library_changed', $inserted );
 	}
 	return $res;
 }
 
 /* Custom "weekly" cron interval (WP ships only hourly / twicedaily / daily). */
-add_filter( 'cron_schedules', 'xrv_cron_schedules' );
-function xrv_cron_schedules( $schedules ) {
+add_filter( 'cron_schedules', 'xrvgal_cron_schedules' );
+function xrvgal_cron_schedules( $schedules ) {
 	if ( ! isset( $schedules['weekly'] ) ) {
 		$schedules['weekly'] = array( 'interval' => WEEK_IN_SECONDS, 'display' => 'Once weekly' );
 	}
@@ -5143,51 +5403,51 @@ function xrv_cron_schedules( $schedules ) {
 }
 
 /* The scheduled event handler. */
-add_action( 'xrv_sync_event', 'xrv_sync_run' );
+add_action( 'xrvgal_sync_event', 'xrvgal_sync_run' );
 
 /* (Re)schedule whenever the settings are saved: clear any existing event, then schedule if enabled + configured. */
-add_action( 'update_option_xrv_settings', 'xrv_sync_reschedule' );
-add_action( 'add_option_xrv_settings', 'xrv_sync_reschedule' );
-add_action( 'update_option_xrv_yt_api_key', 'xrv_sync_reschedule' );
+add_action( 'update_option_xrvgal_settings', 'xrvgal_sync_reschedule' );
+add_action( 'add_option_xrvgal_settings', 'xrvgal_sync_reschedule' );
+add_action( 'update_option_xrvgal_yt_api_key', 'xrvgal_sync_reschedule' );
 // 2.11.0: the first save of a key (add) can enable sync, and removing it (delete fires after the row and
 // its cache entry are gone) must stop it.
-add_action( 'add_option_xrv_yt_api_key', 'xrv_sync_reschedule' );
-add_action( 'delete_option_xrv_yt_api_key', 'xrv_sync_reschedule' );
-function xrv_sync_reschedule() {
-	$ts = wp_next_scheduled( 'xrv_sync_event' );
-	if ( $ts ) { wp_unschedule_event( $ts, 'xrv_sync_event' ); }
+add_action( 'add_option_xrvgal_yt_api_key', 'xrvgal_sync_reschedule' );
+add_action( 'delete_option_xrvgal_yt_api_key', 'xrvgal_sync_reschedule' );
+function xrvgal_sync_reschedule() {
+	$ts = wp_next_scheduled( 'xrvgal_sync_event' );
+	if ( $ts ) { wp_unschedule_event( $ts, 'xrvgal_sync_event' ); }
 
-	$s     = xrv_get_settings();
+	$s     = xrvgal_get_settings();
 	$freqs = array( 'hourly', 'daily', 'weekly', 'monthly' );
 	$freq  = isset( $s['sync_freq'] ) ? $s['sync_freq'] : 'off';
 	$ready = in_array( $freq, $freqs, true )
-		&& '' !== trim( (string) ( isset( $s['sync_url'] ) ? $s['sync_url'] : '' ) ); // 2.16.0: no key needed (see xrv_yt_feed)
+		&& '' !== trim( (string) ( isset( $s['sync_url'] ) ? $s['sync_url'] : '' ) ); // 2.16.0: no key needed (see xrvgal_yt_feed)
 
-	if ( $ready ) { wp_schedule_event( time() + 60, $freq, 'xrv_sync_event' ); }
+	if ( $ready ) { wp_schedule_event( time() + 60, $freq, 'xrvgal_sync_event' ); }
 }
 
 /* On-demand "Sync now" (admin-post action; not a settings save). */
-add_action( 'admin_post_xrv_sync_now', 'xrv_sync_now_handler' );
-function xrv_sync_now_handler() {
+add_action( 'admin_post_xrvgal_sync_now', 'xrvgal_sync_now_handler' );
+function xrvgal_sync_now_handler() {
 	if ( ! current_user_can( 'manage_options' ) ) { wp_die( 'forbidden' ); }
-	check_admin_referer( 'xrv_sync_now' );
-	// A busy lock is reported on this redirect only; it is never stored in xrv_sync_last.
-	$res = xrv_sync_run( true );
-	wp_safe_redirect( add_query_arg( 'xrv_synced', is_wp_error( $res ) ? 'busy' : '1', admin_url( 'edit.php?post_type=xroad_video&page=xrv-settings' ) ) );
+	check_admin_referer( 'xrvgal_sync_now' );
+	// A busy lock is reported on this redirect only; it is never stored in xrvgal_sync_last.
+	$res = xrvgal_sync_run( true );
+	wp_safe_redirect( add_query_arg( 'xrvgal_synced', is_wp_error( $res ) ? 'busy' : '1', admin_url( 'edit.php?post_type=xroad_video&page=xrvgal-settings' ) ) );
 	exit;
 }
 
 /* Clear the scheduled event on deactivation (in addition to the rewrite flush). */
-register_deactivation_hook( __FILE__, 'xrv_sync_clear_cron' );
-function xrv_sync_clear_cron() {
-	$ts = wp_next_scheduled( 'xrv_sync_event' );
-	if ( $ts ) { wp_unschedule_event( $ts, 'xrv_sync_event' ); }
-	wp_clear_scheduled_hook( 'xrv_sync_event' );
+register_deactivation_hook( __FILE__, 'xrvgal_sync_clear_cron' );
+function xrvgal_sync_clear_cron() {
+	$ts = wp_next_scheduled( 'xrvgal_sync_event' );
+	if ( $ts ) { wp_unschedule_event( $ts, 'xrvgal_sync_event' ); }
+	wp_clear_scheduled_hook( 'xrvgal_sync_event' );
 }
 /* Crossroad Media horizontal logo, inline so it needs no asset request. Fills are inlined and the
  * gradient IDs are namespaced (xrvlg*) so the markup can't collide with other inline SVGs on the page.
  * Admin chrome only. */
-function xrv_brand_logo( $h = 30 ) {
+function xrvgal_brand_logo( $h = 30 ) {
 	$h = (int) $h;
 	return '<svg viewBox="0 0 413.92 74.44" role="img" aria-label="Crossroad Media" style="height:' . $h . 'px;width:auto;flex:none;display:block" xmlns="http://www.w3.org/2000/svg">'
 		. '<defs>'
@@ -5225,7 +5485,7 @@ function xrv_brand_logo( $h = 30 ) {
  * ================================================================================================= */
 
 /* Inline line-icon set (~17px, inherits color). Gives each section header a glanceable anchor. */
-function xrv_admin_icon( $name ) {
+function xrvgal_admin_icon( $name ) {
 	$paths = array(
 		'shield'  => '<path d="M12 2l8 3v6c0 5-3.4 8.5-8 10-4.6-1.5-8-5-8-10V5l8-3z"/><path d="M9 12l2 2 4-4"/>',
 		'sliders' => '<line x1="4" y1="8" x2="20" y2="8"/><circle cx="9" cy="8" r="2.3"/><line x1="4" y1="16" x2="20" y2="16"/><circle cx="15" cy="16" r="2.3"/>',
@@ -5242,7 +5502,7 @@ function xrv_admin_icon( $name ) {
 }
 
 /* The tags XRV's own admin headings and icons use, for wp_kses(): post HTML plus inline SVG. */
-function xrv_admin_tags() {
+function xrvgal_admin_tags() {
 	static $tags = null;
 	if ( null === $tags ) {
 		$svg  = array_fill_keys( array( 'class', 'style', 'viewbox', 'width', 'height', 'fill', 'stroke', 'stroke-width', 'stroke-linecap', 'stroke-linejoin', 'aria-hidden', 'focusable', 'role', 'aria-label', 'd', 'x', 'y', 'x1', 'y1', 'x2', 'y2', 'cx', 'cy', 'r', 'rx' ), true );
@@ -5252,44 +5512,40 @@ function xrv_admin_tags() {
 }
 
 /* Card section header: icon chip + title, with an optional one-line subtitle below it. */
-function xrv_card_head( $id, $icon, $title, $sub = '' ) {
-	$h = '<h2 class="title" id="' . esc_attr( $id ) . '"><span class="xrv-ico">' . xrv_admin_icon( $icon ) . '</span>' . esc_html( $title ) . '</h2>';
+function xrvgal_card_head( $id, $icon, $title, $sub = '' ) {
+	$h = '<h2 class="title" id="' . esc_attr( $id ) . '"><span class="xrv-ico">' . xrvgal_admin_icon( $icon ) . '</span>' . esc_html( $title ) . '</h2>';
 	if ( '' !== $sub ) { $h .= '<p class="xrv-card-sub">' . wp_kses_post( $sub ) . '</p>'; }
 	return $h;
 }
 
 /* A bold-carat Q&A accordion. $answer is trusted, admin-authored HTML. */
-function xrv_help( $question, $answer, $open = false ) {
+function xrvgal_help( $question, $answer, $open = false ) {
 	return '<details class="xrv-help"' . ( $open ? ' open' : '' ) . '><summary>' . esc_html( $question )
 		. '</summary><div class="xrv-help-body">' . $answer . '</div></details>';
 }
 
 /* Render a whole "Questions & answers" card from a [question => answer-html] map. */
-function xrv_faq_card( $id, $title, array $items ) {
-	echo '<div class="xrv-card xrv-faq">' . wp_kses( xrv_card_head( $id, 'help', $title, 'Click a question to expand the answer.' ), xrv_admin_tags() );
-	foreach ( $items as $q => $a ) { echo xrv_help( $q, $a ); } // phpcs:ignore WordPress.Security.EscapeOutput -- helper escapes the question; answers are static admin copy.
+function xrvgal_faq_card( $id, $title, array $items ) {
+	echo '<div class="xrv-card xrv-faq">' . wp_kses( xrvgal_card_head( $id, 'help', $title, 'Click a question to expand the answer.' ), xrvgal_admin_tags() );
+	foreach ( $items as $q => $a ) { echo xrvgal_help( $q, $a ); } // phpcs:ignore WordPress.Security.EscapeOutput -- helper escapes the question; answers are static admin copy.
 	echo '</div>';
 }
 
 /* The premium page lockup: logo + eyebrow + title + subtitle + version chip. */
-function xrv_admin_header( $eyebrow, $title_html, $subtitle ) {
-	echo '<div class="xrv-hero"><div class="xrv-hero-logo">' . xrv_brand_logo( 34 ) . '</div>' // phpcs:ignore WordPress.Security.EscapeOutput
+function xrvgal_admin_header( $eyebrow, $title_html, $subtitle ) {
+	echo '<div class="xrv-hero"><div class="xrv-hero-logo">' . xrvgal_brand_logo( 34 ) . '</div>' // phpcs:ignore WordPress.Security.EscapeOutput
 		. '<div class="xrv-hero-txt"><span class="xrv-eyebrow">' . esc_html( $eyebrow ) . '</span>'
 		. '<h1>' . wp_kses_post( $title_html ) . '</h1>'
 		. '<p>' . wp_kses_post( $subtitle ) . '</p></div>'
-		. '<span class="xrv-badge">v' . esc_html( XRV_VERSION ) . '</span>'
+		. '<span class="xrv-badge">v' . esc_html( XRVGAL_VERSION ) . '</span>'
 		. '</div>'
 		. '<hr class="wp-header-end">'; // WP relocates admin notices to just after this marker.
 }
 
 /* The one stylesheet that brands every XRV admin screen. Scoped to .xrv-admin so it can never touch the
  * rest of wp-admin or the front-end gallery (which reuses some of the same class names under .xrv). */
-function xrv_admin_css() {
-	static $printed = false;
-	if ( $printed ) { return ''; }
-	$printed = true;
+function xrvgal_admin_css() {
 	return <<<'CSS'
-<style id="xrv-admin-css">
 /* ---- Tokens (Crossroad Media palette) ---- */
 .xrv-admin{--xr-purple:#342669;--xr-deep:#2A1F4F;--xr-blue:#6873B7;--xr-light:#E8E3F3;--xr-charcoal:#414042;--xr-warm:#F7F7F7;--xr-line:#e6e3ef;--xr-orange:#F7941D;--xr-orange2:#F15A29;--xr-green:#1a9d57;font-family:'DM Sans',ui-sans-serif,system-ui,-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif}
 .xrv-admin{max-width:1040px}
@@ -5390,99 +5646,40 @@ function xrv_admin_css() {
 .xrv-admin.xrv-metabox .xrv-media-field{border:1px solid var(--xr-line);border-radius:10px;background:#fbfbfd}
 .xrv-admin.xrv-metabox label[for]{color:var(--xr-charcoal)}
 @media (max-width:782px){.xrv-admin .xrv-hero{padding:18px}.xrv-admin .form-table th{width:auto}.xrv-admin .form-table td{padding-left:26px}}
-</style>
 CSS;
 }
 
-function xrv_render_settings_page() {
+function xrvgal_render_settings_page() {
 	if ( ! current_user_can( 'manage_options' ) ) { return; }
-	$s       = xrv_get_settings();
-	$key     = (string) get_option( 'xrv_yt_api_key', '' );
+	$s       = xrvgal_get_settings();
+	$key     = (string) get_option( 'xrvgal_yt_api_key', '' );
 	$wp_priv = get_privacy_policy_url();
 	?>
 	<div class="wrap xrv-admin xrv-settings">
-		<?php echo xrv_admin_css(); // phpcs:ignore WordPress.Security.EscapeOutput -- static, controlled CSS ?>
-		<?php xrv_admin_header( 'Privacy-first video gallery', 'XRV <b>Settings</b>', 'Site-wide <strong>defaults</strong> for every gallery. Anything set directly on a <code>[xroad-videos]</code> shortcode or the block overrides what you choose here.' ); ?>
+		<?php xrvgal_admin_header( 'Privacy-first video gallery', 'XRV <b>Settings</b>', 'Site-wide <strong>defaults</strong> for every gallery. Anything set directly on a <code>[xroad-videos]</code> shortcode or the block overrides what you choose here.' ); ?>
 		<nav class="xrv-nav" aria-label="Settings sections">
-			<a href="#xrv-sec-privacy"><?php echo wp_kses( xrv_admin_icon( 'shield' ), xrv_admin_tags() ); ?> Privacy &amp; consent</a>
-			<a href="#xrv-sec-browse"><?php echo wp_kses( xrv_admin_icon( 'sliders' ), xrv_admin_tags() ); ?> Browse</a>
-			<a href="#xrv-sec-api"><?php echo wp_kses( xrv_admin_icon( 'key' ), xrv_admin_tags() ); ?> API key</a>
-			<a href="#xrv-sec-appearance"><?php echo wp_kses( xrv_admin_icon( 'image' ), xrv_admin_tags() ); ?> Appearance</a>
-			<a href="#xrv-sec-sync"><?php echo wp_kses( xrv_admin_icon( 'sync' ), xrv_admin_tags() ); ?> Auto-sync</a>
-			<a href="#xrv-sec-urls"><?php echo wp_kses( xrv_admin_icon( 'link' ), xrv_admin_tags() ); ?> URLs</a>
-			<a href="#xrv-sec-watch"><?php echo wp_kses( xrv_admin_icon( 'play' ), xrv_admin_tags() ); ?> Watch pages</a>
-			<a href="#xrv-sec-faq"><?php echo wp_kses( xrv_admin_icon( 'help' ), xrv_admin_tags() ); ?> Help</a>
+			<a href="#xrv-sec-privacy"><?php echo wp_kses( xrvgal_admin_icon( 'shield' ), xrvgal_admin_tags() ); ?> Privacy &amp; consent</a>
+			<a href="#xrv-sec-browse"><?php echo wp_kses( xrvgal_admin_icon( 'sliders' ), xrvgal_admin_tags() ); ?> Browse</a>
+			<a href="#xrv-sec-api"><?php echo wp_kses( xrvgal_admin_icon( 'key' ), xrvgal_admin_tags() ); ?> API key</a>
+			<a href="#xrv-sec-appearance"><?php echo wp_kses( xrvgal_admin_icon( 'image' ), xrvgal_admin_tags() ); ?> Appearance</a>
+			<a href="#xrv-sec-sync"><?php echo wp_kses( xrvgal_admin_icon( 'sync' ), xrvgal_admin_tags() ); ?> Auto-sync</a>
+			<a href="#xrv-sec-urls"><?php echo wp_kses( xrvgal_admin_icon( 'link' ), xrvgal_admin_tags() ); ?> URLs</a>
+			<a href="#xrv-sec-watch"><?php echo wp_kses( xrvgal_admin_icon( 'play' ), xrvgal_admin_tags() ); ?> Watch pages</a>
+			<a href="#xrv-sec-faq"><?php echo wp_kses( xrvgal_admin_icon( 'help' ), xrvgal_admin_tags() ); ?> Help</a>
 		</nav>
-		<script>
-		/* Scroll-spy: highlight the nav pill for the section currently in view. */
-		(function(){
-			var nav=document.querySelector('.xrv-settings .xrv-nav'); if(!nav||!('IntersectionObserver' in window)) return;
-			var links={}, secs=[];
-			nav.querySelectorAll('a[href^="#"]').forEach(function(a){ var id=a.getAttribute('href').slice(1); links[id]=a; var s=document.getElementById(id); if(s) secs.push(s); });
-			var io=new IntersectionObserver(function(es){ es.forEach(function(e){ if(e.isIntersecting){ Object.keys(links).forEach(function(k){ links[k].classList.toggle('is-active', k===e.target.id); }); } }); }, { rootMargin:'-55% 0px -42% 0px', threshold:0 });
-			secs.forEach(function(s){ io.observe(s); });
-		})();
-		</script>
 		<form method="post" action="options.php">
-			<?php settings_fields( 'xrv_settings_group' ); ?>
+			<?php settings_fields( 'xrvgal_settings_group' ); ?>
 
-			<div class="xrv-card"><h2 class="title" id="xrv-sec-privacy"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'shield' ), xrv_admin_tags() ); ?></span>Privacy &amp; consent</h2>
+			<div class="xrv-card"><h2 class="title" id="xrv-sec-privacy"><span class="xrv-ico"><?php echo wp_kses( xrvgal_admin_icon( 'shield' ), xrvgal_admin_tags() ); ?></span>Privacy &amp; consent</h2>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row">Edge check</th>
 					<td>
-						<div id="xrv-edge" data-url="<?php echo esc_url( rest_url( 'xrv/v1/region' ) ); ?>">
+						<div id="xrv-edge" data-url="<?php echo esc_url( rest_url( 'xrvgal/v1/region' ) ); ?>">
 							<p class="description" style="margin:0 0 8px;max-width:640px">XRV reads each visitor's region from an edge header that is <strong>already on the request</strong> &mdash; zero extra network calls, zero cookies, the page stays fully cached. Run a live check to watch it work.</p>
 							<button type="button" class="button button-secondary" id="xrv-edge-go">&#9889; Run edge check</button>
 							<div id="xrv-edge-out" hidden></div>
 						</div>
-						<script>
-						(function(){
-							var root = document.getElementById('xrv-edge'); if(!root) return;
-							var go = document.getElementById('xrv-edge-go'), out = document.getElementById('xrv-edge-out'), url = root.getAttribute('data-url');
-							function flag(cc){ try{ return cc.replace(/./g, function(c){ return String.fromCodePoint(127397 + c.toUpperCase().charCodeAt(0)); }); }catch(e){ return '🌐'; } }
-							function rname(cc){ try{ return new Intl.DisplayNames(['en'],{type:'region'}).of(cc) || cc; }catch(e){ return cc; } }
-							function bucket(ms){ return ms < 50 ? 'fast' : (ms <= 150 ? 'mid' : 'slow'); }
-							var LBL = { fast:'under 50 ms', mid:'50–150 ms', slow:'over 150 ms' };
-							function countUp(el, to){ var s=null; (function step(t){ if(s===null)s=t; var p=Math.min(1,(t-s)/600); el.textContent=Math.round(p*to); if(p<1) requestAnimationFrame(step); })(performance.now()); }
-							function guessUI(){
-								out.hidden = false;
-								out.innerHTML = '<div class="xrv-edge-guess"><p style="margin:0 0 6px"><strong>Guess:</strong> how fast will the edge answer?</p>'
-									+ '<button type="button" class="button" data-g="fast">Under 50 ms</button>'
-									+ '<button type="button" class="button" data-g="mid">50&ndash;150 ms</button>'
-									+ '<button type="button" class="button" data-g="slow">Over 150 ms</button></div>';
-								Array.prototype.forEach.call(out.querySelectorAll('[data-g]'), function(b){ b.addEventListener('click', function(){ run(b.getAttribute('data-g')); }); });
-							}
-							function run(guess){
-								out.innerHTML = '<p class="description">Pinging the edge&hellip;</p>';
-								var t0 = performance.now();
-								fetch(url, { credentials:'same-origin', cache:'no-store' }).then(function(r){ return r.json(); }).then(function(d){
-									reveal(d || {}, Math.max(1, Math.round(performance.now() - t0)), guess);
-								}).catch(function(){ out.innerHTML = '<p style="color:#b32d2e">Could not reach the region endpoint &mdash; check that the REST API is reachable.</p>'; });
-							}
-							function reveal(d, ms, guess){
-								var cc = d.country || '', hit = (guess === bucket(ms));
-								var who = cc ? (flag(cc) + ' <strong>' + rname(cc) + '</strong>') : '<strong>no region header on this server yet</strong>';
-								out.innerHTML =
-									'<div class="xrv-edge-result">'
-									+ '<p style="margin:0 0 4px"><span class="xrv-edge-flag">' + (cc?flag(cc):'🌐') + '</span> &nbsp; live edge check answered in <span class="xrv-edge-ms" id="xrv-edge-n">0</span> ms</p>'
-									+ '<p class="description" style="margin:0 0 10px">You guessed ' + LBL[guess] + '. ' + (hit?'Nailed it.':'Not quite.') + ' Detected: ' + who + '. <em>This pinged the endpoint once to prove it is live; in production XRV adds no calls at all.</em></p>'
-									+ '<div class="xrv-edge-duel">'
-									+   '<div class="xrv-edge-row"><span><strong>XRV</strong></span><span><span class="xrv-edge-bar xrv-edge-bar--xrv"></span>0 extra calls/view &middot; 0 cookies &middot; cache intact</span></div>'
-									+   '<div class="xrv-edge-row"><span>Typical geo-IP plugin</span><span><span class="xrv-edge-bar xrv-edge-bar--them"></span>1 third-party call/view &middot; sets a cookie &middot; ~150 ms &middot; breaks cache</span></div>'
-									+ '</div>'
-									+ '<div class="xrv-edge-chips">'
-									+   (cc ? '<span class="xrv-edge-chip">0 third-party calls</span><span class="xrv-edge-chip">0 cookies set</span><span class="xrv-edge-chip">page still cached</span>'
-										   : '<span class="xrv-edge-chip xrv-edge-chip--warn">No region header &mdash; turn on Cloudflare &rarr; Managed Transforms &rarr; visitor location headers (one toggle)</span>')
-									+ '</div>'
-									+ '<p style="margin:10px 0 0"><button type="button" class="button-link" id="xrv-edge-again" style="color:var(--xr-purple)">Check again &#8635;</button></p>'
-									+ '</div>';
-								countUp(document.getElementById('xrv-edge-n'), ms);
-								document.getElementById('xrv-edge-again').addEventListener('click', guessUI);
-							}
-							go.addEventListener('click', guessUI);
-						})();
-						</script>
 					</td>
 				</tr>
 				<?php if ( 'geo' === $s['consent_notice'] || 'cmp' === $s['consent_notice'] ) : // region diagnostic: Global, and the no-banner fallback of cmp ?>
@@ -5490,29 +5687,29 @@ function xrv_render_settings_page() {
 					<th scope="row">Geo source</th>
 					<td>
 						<?php
-						$g = xrv_geo_country();
+						$g = xrvgal_geo_country();
 						if ( '' !== $g['country'] ) {
 							$cf_icon = ( 'HTTP_CF_IPCOUNTRY' === $g['header'] )
 								? '<svg width="18" height="18" viewBox="0 0 24 24" style="vertical-align:-4px;margin-right:3px" aria-hidden="true"><path fill="#F6821F" d="M19.35 10.04A7.49 7.49 0 0 0 12 4 7.5 7.5 0 0 0 5.04 8.73 6 6 0 0 0 6 20h13a5 5 0 0 0 .35-9.96z"/></svg>'
 								: '';
-							echo '<p style="margin:.2em 0"><span style="color:#007a53;font-weight:600">&#10003; Detected: ' . esc_html( $g['country'] ) . '</span> via ' . wp_kses( $cf_icon, xrv_admin_tags() ) . '<strong>' . esc_html( $g['source'] ) . '</strong> <code>' . esc_html( $g['header'] ) . '</code></p>';
-							echo '<p class="description">This request resolved to <strong>' . esc_html( $g['country'] ) . '</strong>, so in <strong>Global</strong> mode a visitor here ' . ( xrv_is_consent_region( $g['country'] ) ? 'would see the opt-in prompt' : 'would play in one click' ) . '. Geolocation is read per-visitor at runtime, so the page stays fully cacheable.</p>';
+							echo '<p style="margin:.2em 0"><span style="color:#007a53;font-weight:600">&#10003; Detected: ' . esc_html( $g['country'] ) . '</span> via ' . wp_kses( $cf_icon, xrvgal_admin_tags() ) . '<strong>' . esc_html( $g['source'] ) . '</strong> <code>' . esc_html( $g['header'] ) . '</code></p>';
+							echo '<p class="description">This request resolved to <strong>' . esc_html( $g['country'] ) . '</strong>, so in <strong>Global</strong> mode a visitor here ' . ( xrvgal_is_consent_region( $g['country'] ) ? 'would see the opt-in prompt' : 'would play in one click' ) . '. Geolocation is read per-visitor at runtime, so the page stays fully cacheable.</p>';
 						} else {
 							echo '<p style="margin:.2em 0"><span style="color:#b32d2e;font-weight:600">&#9888; No visitor-country header detected on this server.</span></p>';
 							echo '<p class="description">In <strong>Global</strong> mode the EU/UK/EEA prompt safely shows to <em>everyone</em> (fail-safe) when region is unknown. To enable region targeting, turn on a visitor-country header from one of: '
 								. '<strong>Cloudflare</strong> &rarr; Rules &rarr; Managed Transforms &rarr; &ldquo;Add visitor location headers&rdquo; (free, one toggle); '
 								. '<strong>WP Engine</strong> &rarr; GeoTarget; an <strong>AWS CloudFront</strong> viewer-country header; or an nginx/Apache GeoIP2 module. '
-								. 'Or wire your own logic via the <code>xrv_consent_required</code> filter. <em>Strict needs no geo header; it prompts everyone.</em></p>';
+								. 'Or wire your own logic via the <code>xrvgal_consent_required</code> filter. <em>Strict needs no geo header; it prompts everyone.</em></p>';
 						}
 						?>
-						<p class="description"><a href="<?php echo esc_url( rest_url( 'xrv/v1/region' ) ); ?>" target="_blank" rel="noopener">Test the live region endpoint &rarr;</a></p>
+						<p class="description"><a href="<?php echo esc_url( rest_url( 'xrvgal/v1/region' ) ); ?>" target="_blank" rel="noopener">Test the live region endpoint &rarr;</a></p>
 					</td>
 				</tr>
 				<?php endif; ?>
 				<tr>
 					<th scope="row"><label for="xrv-consent">Consent mode</label></th>
 					<td>
-						<select id="xrv-consent" name="xrv_settings[consent_notice]">
+						<select id="xrv-consent" name="xrvgal_settings[consent_notice]">
 							<option value="geo"    <?php selected( $s['consent_notice'], 'geo' ); ?>>Global (asks visitors in the EU, UK, EEA and Switzerland first) - recommended</option>
 							<option value="cmp"    <?php selected( $s['consent_notice'], 'cmp' ); ?>>Follow the cookie banner (CookieYes), or Global if no banner is found</option>
 							<option value="strict" <?php selected( $s['consent_notice'], 'strict' ); ?>>Strict (asks every visitor first)</option>
@@ -5530,7 +5727,7 @@ function xrv_render_settings_page() {
 							<li><?php echo wp_kses_post( __( '<strong>Facade only</strong>: no prompt or notice. The click-to-load facade still applies (no YouTube contact until a click, or until a hover if <em>Warm-up on hover</em> is on), but the plugin adds no consent layer. Use only where you handle consent elsewhere or do not serve regulated regions.', 'xrv-video-gallery' ) ); ?></li>
 						</ul>
 						<p class="description" style="max-width:760px">
-							The opt-in prompt is declinable (× or "No thanks"), so refusing is as easy as accepting, and the click is the consent that loads the embed. Global mode reads a visitor-country header from your edge/CDN; if none is present it fails safe by prompting everyone, and the <code>xrv_consent_required</code> filter can override the region logic.<br>
+							The opt-in prompt is declinable (× or "No thanks"), so refusing is as easy as accepting, and the click is the consent that loads the embed. Global mode reads a visitor-country header from your edge/CDN; if none is present it fails safe by prompting everyone, and the <code>xrvgal_consent_required</code> filter can override the region logic.<br>
 							<em>Informational only, not legal advice. Cookies and tags from your analytics, ads, and consent manager are governed by those tools, not this plugin.</em>
 						</p>
 						</details>
@@ -5539,7 +5736,7 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row"><label for="xrv-ccats"><?php esc_html_e( 'Banner categories', 'xrv-video-gallery' ); ?></label></th>
 					<td>
-						<input type="text" id="xrv-ccats" name="xrv_settings[consent_categories]" value="<?php echo esc_attr( $s['consent_categories'] ); ?>" class="regular-text">
+						<input type="text" id="xrv-ccats" name="xrvgal_settings[consent_categories]" value="<?php echo esc_attr( $s['consent_categories'] ); ?>" class="regular-text">
 						<?php
 						$cky_on = function_exists( 'is_plugin_active' ) && is_plugin_active( 'cookie-law-info/cookie-law-info.php' );
 						echo $cky_on
@@ -5552,38 +5749,38 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row"><?php esc_html_e( 'Warm-up on hover', 'xrv-video-gallery' ); ?></th>
 					<td>
-						<input type="hidden" name="xrv_settings[preconnect]" value="0">
-						<label><input type="checkbox" name="xrv_settings[preconnect]" value="1" <?php checked( ! empty( $s['preconnect'] ) ); ?>> <?php esc_html_e( 'Open a connection to the video host when a visitor hovers or tabs to a video', 'xrv-video-gallery' ); ?></label>
+						<input type="hidden" name="xrvgal_settings[preconnect]" value="0">
+						<label><input type="checkbox" name="xrvgal_settings[preconnect]" value="1" <?php checked( ! empty( $s['preconnect'] ) ); ?>> <?php esc_html_e( 'Open a connection to the video host when a visitor hovers or tabs to a video', 'xrv-video-gallery' ); ?></label>
 						<p class="description" style="max-width:760px"><?php esc_html_e( 'Off by default (2.11.0). When on, hovering a card, or moving keyboard focus onto it, makes the browser open a DNS and TLS connection to the video host (for example youtube-nocookie.com) a moment before the click, so the player starts slightly faster. No cookies are sent, but the host does see the visitor\'s IP address before any click. It is never made while a consent prompt is required (Strict, or Global for EU / UK / EEA / Swiss visitors). Leave it off for a strict zero-contact-before-click posture.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-ctext">Notice text</label></th>
-					<td><input type="text" id="xrv-ctext" name="xrv_settings[consent_text]" value="<?php echo esc_attr( $s['consent_text'] ); ?>" class="large-text">
+					<td><input type="text" id="xrv-ctext" name="xrvgal_settings[consent_text]" value="<?php echo esc_attr( $s['consent_text'] ); ?>" class="large-text">
 					<p class="description">Shown in the consent prompt.</p></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-cbtn">Accept button label</label></th>
-					<td><input type="text" id="xrv-cbtn" name="xrv_settings[consent_button]" value="<?php echo esc_attr( $s['consent_button'] ); ?>" class="regular-text"> <span class="description">used by the consent prompt</span></td>
+					<td><input type="text" id="xrv-cbtn" name="xrvgal_settings[consent_button]" value="<?php echo esc_attr( $s['consent_button'] ); ?>" class="regular-text"> <span class="description">used by the consent prompt</span></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-cdecline">Decline button label</label></th>
-					<td><input type="text" id="xrv-cdecline" name="xrv_settings[consent_decline]" value="<?php echo esc_attr( $s['consent_decline'] ); ?>" class="regular-text"> <span class="description">the “No thanks” option on the prompt</span></td>
+					<td><input type="text" id="xrv-cdecline" name="xrvgal_settings[consent_decline]" value="<?php echo esc_attr( $s['consent_decline'] ); ?>" class="regular-text"> <span class="description">the “No thanks” option on the prompt</span></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-priv">Privacy policy URL</label></th>
-					<td><input type="url" id="xrv-priv" name="xrv_settings[privacy_url]" value="<?php echo esc_attr( $s['privacy_url'] ); ?>" class="regular-text" placeholder="<?php echo esc_attr( $wp_priv ? $wp_priv : 'https://example.org/privacy-policy/' ); ?>">
+					<td><input type="url" id="xrv-priv" name="xrvgal_settings[privacy_url]" value="<?php echo esc_attr( $s['privacy_url'] ); ?>" class="regular-text" placeholder="<?php echo esc_attr( $wp_priv ? $wp_priv : 'https://example.org/privacy-policy/' ); ?>">
 					<p class="description"><?php echo $wp_priv ? 'Leave blank to use your WordPress privacy page: ' . esc_html( $wp_priv ) : 'Leave blank to use your WordPress privacy page (none set yet).'; ?></p></td>
 				</tr>
 			</table>
 
 			</div>
-				<div class="xrv-card"><h2 class="title" id="xrv-sec-browse"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'sliders' ), xrv_admin_tags() ); ?></span>Browse defaults</h2>
+				<div class="xrv-card"><h2 class="title" id="xrv-sec-browse"><span class="xrv-ico"><?php echo wp_kses( xrvgal_admin_icon( 'sliders' ), xrvgal_admin_tags() ); ?></span>Browse defaults</h2>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row"><label for="xrv-playback">Play videos in</label></th>
 					<td>
-						<select id="xrv-playback" name="xrv_settings[playback]">
+						<select id="xrv-playback" name="xrvgal_settings[playback]">
 							<option value="lightbox"         <?php selected( $s['playback'], 'lightbox' ); ?>>A pop-out lightbox — all devices</option>
 							<option value="lightbox-desktop" <?php selected( $s['playback'], 'lightbox-desktop' ); ?>>Lightbox on desktop, inline on mobile</option>
 							<option value="lightbox-mobile"  <?php selected( $s['playback'], 'lightbox-mobile' ); ?>>Lightbox on mobile, inline on desktop</option>
@@ -5595,26 +5792,26 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row">Lightbox details</th>
 					<td>
-						<input type="hidden" name="xrv_settings[lightbox_details]" value="0">
-						<label><input type="checkbox" name="xrv_settings[lightbox_details]" value="1" <?php checked( ! empty( $s['lightbox_details'] ) ); ?>> Show the title, date &amp; a collapsible description below the player in the lightbox</label>
+						<input type="hidden" name="xrvgal_settings[lightbox_details]" value="0">
+						<label><input type="checkbox" name="xrvgal_settings[lightbox_details]" value="1" <?php checked( ! empty( $s['lightbox_details'] ) ); ?>> Show the title, date &amp; a collapsible description below the player in the lightbox</label>
 						<p class="description" style="max-width:760px"><?php echo wp_kses_post( __( 'Mirrors the watch-page caption (title, &ldquo;2 months ago&rdquo;, and the description). Applies to lightbox playback only; inline playback already shows this beneath the card.', 'xrv-video-gallery' ) ); ?></p>
 					</td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-lbdesc"><?php esc_html_e( 'Lightbox description', 'xrv-video-gallery' ); ?></label></th>
 					<td>
-						<select id="xrv-lbdesc" name="xrv_settings[lightbox_desc]">
+						<select id="xrv-lbdesc" name="xrvgal_settings[lightbox_desc]">
 							<option value="collapsed" <?php selected( $s['lightbox_desc'], 'collapsed' ); ?>><?php esc_html_e( 'Four lines, with Show more / Show less', 'xrv-video-gallery' ); ?></option>
 							<option value="full"      <?php selected( $s['lightbox_desc'], 'full' ); ?>><?php esc_html_e( 'The whole description', 'xrv-video-gallery' ); ?></option>
 						</select>
-						<p style="margin:10px 0 0"><input type="hidden" name="xrv_settings[lightbox_page_link]" value="0"><label><input type="checkbox" name="xrv_settings[lightbox_page_link]" value="1" <?php checked( ! empty( $s['lightbox_page_link'] ) ); ?>> <?php esc_html_e( 'Add an "Open video page" link to the lightbox caption', 'xrv-video-gallery' ); ?></label></p>
+						<p style="margin:10px 0 0"><input type="hidden" name="xrvgal_settings[lightbox_page_link]" value="0"><label><input type="checkbox" name="xrvgal_settings[lightbox_page_link]" value="1" <?php checked( ! empty( $s['lightbox_page_link'] ) ); ?>> <?php esc_html_e( 'Add an "Open video page" link to the lightbox caption', 'xrv-video-gallery' ); ?></label></p>
 						<p class="description" style="max-width:760px"><?php esc_html_e( 'The link goes where the card title goes: the video\'s watch page, or its dedicated URL. Videos with neither show no link.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-orderby"><?php esc_html_e( 'Default order', 'xrv-video-gallery' ); ?></label></th>
 					<td>
-						<select id="xrv-orderby" name="xrv_settings[orderby]">
+						<select id="xrv-orderby" name="xrvgal_settings[orderby]">
 							<option value="curated" <?php selected( $s['orderby'], 'curated' ); ?>><?php esc_html_e( 'Curated (each video\'s Order number, or the collection\'s order)', 'xrv-video-gallery' ); ?></option>
 							<option value="newest"  <?php selected( $s['orderby'], 'newest' ); ?>><?php esc_html_e( 'Newest first', 'xrv-video-gallery' ); ?></option>
 							<option value="oldest"  <?php selected( $s['orderby'], 'oldest' ); ?>><?php esc_html_e( 'Oldest first', 'xrv-video-gallery' ); ?></option>
@@ -5626,7 +5823,7 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row"><label for="xrv-thumblink"><?php esc_html_e( 'Poster click', 'xrv-video-gallery' ); ?></label></th>
 					<td>
-						<select id="xrv-thumblink" name="xrv_settings[thumb_link]">
+						<select id="xrv-thumblink" name="xrvgal_settings[thumb_link]">
 							<option value="none"  <?php selected( $s['thumb_link'], 'none' ); ?>><?php esc_html_e( 'Plays the video', 'xrv-video-gallery' ); ?></option>
 							<option value="watch" <?php selected( $s['thumb_link'], 'watch' ); ?>><?php esc_html_e( 'Plays the video, and is also a link to the video\'s page', 'xrv-video-gallery' ); ?></option>
 						</select>
@@ -5636,14 +5833,14 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row">Filter style</th>
 					<td>
-						<label style="margin-right:18px"><input type="radio" name="xrv_settings[filter_ui]" value="select" <?php checked( $s['filter_ui'], 'select' ); ?>> Dropdown selects</label>
-						<label><input type="radio" name="xrv_settings[filter_ui]" value="chips" <?php checked( $s['filter_ui'], 'chips' ); ?>> Clickable chips</label>
+						<label style="margin-right:18px"><input type="radio" name="xrvgal_settings[filter_ui]" value="select" <?php checked( $s['filter_ui'], 'select' ); ?>> Dropdown selects</label>
+						<label><input type="radio" name="xrvgal_settings[filter_ui]" value="chips" <?php checked( $s['filter_ui'], 'chips' ); ?>> Clickable chips</label>
 					</td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-cardmeta">Card text</label></th>
 					<td>
-						<select id="xrv-cardmeta" name="xrv_settings[card_meta]">
+						<select id="xrv-cardmeta" name="xrvgal_settings[card_meta]">
 							<option value="full"    <?php selected( $s['card_meta'], 'full' ); ?>>Full — title + description + tags</option>
 							<option value="compact" <?php selected( $s['card_meta'], 'compact' ); ?>>Compact — title + description</option>
 							<option value="title"   <?php selected( $s['card_meta'], 'title' ); ?>>Title only — thumbnail + title (matches a stock YouTube grid)</option>
@@ -5654,53 +5851,53 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row"><?php esc_html_e( 'Card extras', 'xrv-video-gallery' ); ?></th>
 					<td>
-						<input type="hidden" name="xrv_settings[card_date]" value="0">
-						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[card_date]" value="1" <?php checked( ! empty( $s['card_date'] ) ); ?>> <?php esc_html_e( 'Show the upload date under each title', 'xrv-video-gallery' ); ?></label>
-						<input type="hidden" name="xrv_settings[title_play]" value="0">
-						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[title_play]" value="1" <?php checked( ! empty( $s['title_play'] ) ); ?>> <?php esc_html_e( 'Show a play button beside each title (the title stays a link to the video page)', 'xrv-video-gallery' ); ?></label>
-						<input type="hidden" name="xrv_settings[watch_button]" value="0">
-						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[watch_button]" value="1" <?php checked( ! empty( $s['watch_button'] ) ); ?>> <?php esc_html_e( 'Show a full-width "Watch video" button at the bottom of each card (replaces the button beside the title)', 'xrv-video-gallery' ); ?></label>
-						<input type="hidden" name="xrv_settings[show_duration]" value="0">
-						<label style="display:block"><input type="checkbox" name="xrv_settings[show_duration]" value="1" <?php checked( ! empty( $s['show_duration'] ) ); ?>> <?php esc_html_e( 'Show the running time on each poster', 'xrv-video-gallery' ); ?></label>
+						<input type="hidden" name="xrvgal_settings[card_date]" value="0">
+						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrvgal_settings[card_date]" value="1" <?php checked( ! empty( $s['card_date'] ) ); ?>> <?php esc_html_e( 'Show the upload date under each title', 'xrv-video-gallery' ); ?></label>
+						<input type="hidden" name="xrvgal_settings[title_play]" value="0">
+						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrvgal_settings[title_play]" value="1" <?php checked( ! empty( $s['title_play'] ) ); ?>> <?php esc_html_e( 'Show a play button beside each title (the title stays a link to the video page)', 'xrv-video-gallery' ); ?></label>
+						<input type="hidden" name="xrvgal_settings[watch_button]" value="0">
+						<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrvgal_settings[watch_button]" value="1" <?php checked( ! empty( $s['watch_button'] ) ); ?>> <?php esc_html_e( 'Show a full-width "Watch video" button at the bottom of each card (replaces the button beside the title)', 'xrv-video-gallery' ); ?></label>
+						<input type="hidden" name="xrvgal_settings[show_duration]" value="0">
+						<label style="display:block"><input type="checkbox" name="xrvgal_settings[show_duration]" value="1" <?php checked( ! empty( $s['show_duration'] ) ); ?>> <?php esc_html_e( 'Show the running time on each poster', 'xrv-video-gallery' ); ?></label>
 						<p class="description" style="max-width:760px"><?php esc_html_e( 'The date uses the video\'s upload date, or its post date when none is set, and shows with any Card text choice. Hiding the running time keeps the Shortest / Longest sort working.', 'xrv-video-gallery' ); ?></p>
 					</td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-descchars"><?php esc_html_e( 'Trim card descriptions', 'xrv-video-gallery' ); ?></label></th>
-					<td><input type="number" min="0" max="2000" id="xrv-descchars" name="xrv_settings[desc_chars]" value="<?php echo (int) $s['desc_chars']; ?>" class="small-text"> <?php esc_html_e( 'characters (0 = no trim)', 'xrv-video-gallery' ); ?>
+					<td><input type="number" min="0" max="2000" id="xrv-descchars" name="xrvgal_settings[desc_chars]" value="<?php echo (int) $s['desc_chars']; ?>" class="small-text"> <?php esc_html_e( 'characters (0 = no trim)', 'xrv-video-gallery' ); ?>
 					<p class="description" style="max-width:760px"><?php esc_html_e( 'Cuts the description shown on each card at a word boundary and adds "…". The lightbox and the watch page still show the full text. Screen-reader users also hear only the trimmed text on the card, so keep it generous, or leave it at 0 if the description carries something visitors need.', 'xrv-video-gallery' ); ?></p></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-pp">Show before “Load more”</label></th>
-					<td><input type="number" min="1" id="xrv-pp" name="xrv_settings[per_page]" value="<?php echo (int) $s['per_page']; ?>" class="small-text"> videos</td>
+					<td><input type="number" min="1" id="xrv-pp" name="xrvgal_settings[per_page]" value="<?php echo (int) $s['per_page']; ?>" class="small-text"> videos</td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-lm">“Load more” reveals</label></th>
-					<td><input type="number" min="1" id="xrv-lm" name="xrv_settings[load_more]" value="<?php echo (int) $s['load_more']; ?>" class="small-text"> more per click</td>
+					<td><input type="number" min="1" id="xrv-lm" name="xrvgal_settings[load_more]" value="<?php echo (int) $s['load_more']; ?>" class="small-text"> more per click</td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-sub">Subscribe button URL</label></th>
-					<td><input type="url" id="xrv-sub" name="xrv_settings[subscribe_url]" value="<?php echo esc_attr( $s['subscribe_url'] ); ?>" class="regular-text" placeholder="https://youtube.com/@yourchannel">
+					<td><input type="url" id="xrv-sub" name="xrvgal_settings[subscribe_url]" value="<?php echo esc_attr( $s['subscribe_url'] ); ?>" class="regular-text" placeholder="https://youtube.com/@yourchannel">
 					<p class="description">When set, a Subscribe button appears under the grid.</p></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-sublabel">Subscribe button label</label></th>
-					<td><input type="text" id="xrv-sublabel" name="xrv_settings[subscribe_label]" value="<?php echo esc_attr( $s['subscribe_label'] ); ?>" class="regular-text"></td>
+					<td><input type="text" id="xrv-sublabel" name="xrvgal_settings[subscribe_label]" value="<?php echo esc_attr( $s['subscribe_label'] ); ?>" class="regular-text"></td>
 				</tr>
 			</table>
 
 			</div>
-				<div class="xrv-card"><h2 class="title" id="xrv-sec-api"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'key' ), xrv_admin_tags() ); ?></span>YouTube Data API key <span style="font-weight:500;color:#787c82;letter-spacing:0">(optional)</span></h2>
+				<div class="xrv-card"><h2 class="title" id="xrv-sec-api"><span class="xrv-ico"><?php echo wp_kses( xrvgal_admin_icon( 'key' ), xrvgal_admin_tags() ); ?></span>YouTube Data API key <span style="font-weight:500;color:#787c82;letter-spacing:0">(optional)</span></h2>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row"><label for="xrv-key">API key</label></th>
-					<td><input type="text" id="xrv-key" name="xrv_yt_api_key" value="<?php echo esc_attr( $key ); ?>" class="regular-text" autocomplete="off">
-					<p class="description">Needed to import more than a channel's or playlist's latest 15 videos, to read durations, and to use <code>/@handle</code> addresses, here and in <strong>auto-sync</strong> below. Pasting URLs or a JSON file needs no key. Used by <a href="<?php echo esc_url( admin_url( 'edit.php?post_type=xroad_video&page=xrv-import' ) ); ?>">Import</a>.</p></td>
+					<td><input type="text" id="xrv-key" name="xrvgal_yt_api_key" value="<?php echo esc_attr( $key ); ?>" class="regular-text" autocomplete="off">
+					<p class="description">Needed to import more than a channel's or playlist's latest 15 videos, to read durations, and to use <code>/@handle</code> addresses, here and in <strong>auto-sync</strong> below. Pasting URLs or a JSON file needs no key. Used by <a href="<?php echo esc_url( admin_url( 'edit.php?post_type=xroad_video&page=xrvgal-import' ) ); ?>">Import</a>.</p></td>
 				</tr>
 			</table>
 
 			</div>
-				<div class="xrv-card"><h2 class="title" id="xrv-sec-appearance"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'image' ), xrv_admin_tags() ); ?></span>Appearance</h2>
+				<div class="xrv-card"><h2 class="title" id="xrv-sec-appearance"><span class="xrv-ico"><?php echo wp_kses( xrvgal_admin_icon( 'image' ), xrvgal_admin_tags() ); ?></span>Appearance</h2>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row">Default poster</th>
@@ -5711,7 +5908,7 @@ function xrv_render_settings_page() {
 						?>
 						<div class="xrv-media-field">
 							<div class="xrv-media-preview" style="margin-bottom:8px"><?php if ( $def_url ) { echo '<img src="' . esc_url( $def_url ) . '" alt="" style="max-width:220px;height:auto;border-radius:4px;display:block">'; } ?></div>
-							<input type="hidden" class="xrv-media-id" name="xrv_settings[default_thumb_id]" value="<?php echo (int) $def_id; ?>">
+							<input type="hidden" class="xrv-media-id" name="xrvgal_settings[default_thumb_id]" value="<?php echo (int) $def_id; ?>">
 							<button type="button" class="button xrv-media-pick">Upload / choose image</button>
 							<button type="button" class="button-link xrv-media-clear" style="color:#b32d2e;margin-left:8px;<?php echo $def_id ? '' : 'display:none'; ?>">Remove</button>
 							<p class="description">Shown for any video that has no YouTube thumbnail and no custom poster &mdash; for example a video added before its thumbnail finished downloading. A neutral, branded placeholder works best.</p>
@@ -5726,17 +5923,17 @@ function xrv_render_settings_page() {
 						$ic = '' !== $s['icon_color'] ? $s['icon_color'] : '#013C60';
 						$ih = '' !== $s['icon_hover'] ? $s['icon_hover'] : '#007A53';
 						?>
-						<input type="hidden" name="xrv_settings[icon_override]" value="0">
-						<label style="display:block;margin-bottom:10px"><input type="checkbox" name="xrv_settings[icon_override]" value="1" <?php checked( $icon_on ); ?>> Override the play-button color</label>
-						<label style="display:inline-flex;align-items:center;gap:8px;margin-right:24px">Idle <input type="color" name="xrv_settings[icon_color]" value="<?php echo esc_attr( $ic ); ?>"></label>
-						<label style="display:inline-flex;align-items:center;gap:8px">Hover <input type="color" name="xrv_settings[icon_hover]" value="<?php echo esc_attr( $ih ); ?>"></label>
+						<input type="hidden" name="xrvgal_settings[icon_override]" value="0">
+						<label style="display:block;margin-bottom:10px"><input type="checkbox" name="xrvgal_settings[icon_override]" value="1" <?php checked( $icon_on ); ?>> Override the play-button color</label>
+						<label style="display:inline-flex;align-items:center;gap:8px;margin-right:24px">Idle <input type="color" name="xrvgal_settings[icon_color]" value="<?php echo esc_attr( $ic ); ?>"></label>
+						<label style="display:inline-flex;align-items:center;gap:8px">Hover <input type="color" name="xrvgal_settings[icon_hover]" value="<?php echo esc_attr( $ih ); ?>"></label>
 						<p class="description"><?php echo wp_kses_post( __( 'Colors the click-to-load play button (the YouTube icon) for its idle and hover states. Leave the box unticked to inherit your theme\'s brand colors (defaults: navy <code>#013C60</code> / green <code>#007A53</code>). The white play triangle is unchanged. Applies to every gallery and single embed on the site. The hover color is used by the <strong>Zoom</strong> hover effect only; <strong>Dim</strong> and <strong>None</strong> keep the idle color.', 'xrv-video-gallery' ) ); ?></p>
 					</td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-hover"><?php esc_html_e( 'Hover effect', 'xrv-video-gallery' ); ?></label></th>
 					<td>
-						<select id="xrv-hover" name="xrv_settings[hover_style]">
+						<select id="xrv-hover" name="xrvgal_settings[hover_style]">
 							<option value="zoom" <?php selected( $s['hover_style'], 'zoom' ); ?>><?php esc_html_e( 'Zoom the poster and the play button', 'xrv-video-gallery' ); ?></option>
 							<option value="dim"  <?php selected( $s['hover_style'], 'dim' ); ?>><?php esc_html_e( 'Dim the poster', 'xrv-video-gallery' ); ?></option>
 							<option value="none" <?php selected( $s['hover_style'], 'none' ); ?>><?php esc_html_e( 'None', 'xrv-video-gallery' ); ?></option>
@@ -5747,7 +5944,7 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row"><label for="xrv-align"><?php esc_html_e( 'Card text alignment', 'xrv-video-gallery' ); ?></label></th>
 					<td>
-						<select id="xrv-align" name="xrv_settings[card_align]">
+						<select id="xrv-align" name="xrvgal_settings[card_align]">
 							<option value="auto"   <?php selected( $s['card_align'], 'auto' ); ?>><?php esc_html_e( 'Automatic: left in grids, centred in carousels', 'xrv-video-gallery' ); ?></option>
 							<option value="left"   <?php selected( $s['card_align'], 'left' ); ?>><?php esc_html_e( 'Left everywhere', 'xrv-video-gallery' ); ?></option>
 							<option value="center" <?php selected( $s['card_align'], 'center' ); ?>><?php esc_html_e( 'Centred everywhere', 'xrv-video-gallery' ); ?></option>
@@ -5758,7 +5955,7 @@ function xrv_render_settings_page() {
 				<tr>
 					<th scope="row"><label for="xrv-subicon"><?php esc_html_e( 'Subscribe button icon', 'xrv-video-gallery' ); ?></label></th>
 					<td>
-						<select id="xrv-subicon" name="xrv_settings[subscribe_icon]">
+						<select id="xrv-subicon" name="xrvgal_settings[subscribe_icon]">
 							<option value="brand" <?php selected( $s['subscribe_icon'], 'brand' ); ?>><?php esc_html_e( 'YouTube red', 'xrv-video-gallery' ); ?></option>
 							<option value="mono"  <?php selected( $s['subscribe_icon'], 'mono' ); ?>><?php esc_html_e( 'Match the button text color (play triangle cut out)', 'xrv-video-gallery' ); ?></option>
 						</select>
@@ -5767,7 +5964,7 @@ function xrv_render_settings_page() {
 				<tr>
 							<th scope="row"><label for="xrv-shorts">Shorts in galleries</label></th>
 							<td>
-								<select id="xrv-shorts" name="xrv_settings[shorts_default]">
+								<select id="xrv-shorts" name="xrvgal_settings[shorts_default]">
 									<option value="all"  <?php selected( $s['shorts_default'], 'all' ); ?>>Show alongside regular videos</option>
 									<option value="only" <?php selected( $s['shorts_default'], 'only' ); ?>>Shorts only (vertical shelf)</option>
 									<option value="hide" <?php selected( $s['shorts_default'], 'hide' ); ?>>Hide Shorts</option>
@@ -5777,12 +5974,12 @@ function xrv_render_settings_page() {
 						</tr>
 					</table>
 				</div>
-				<div class="xrv-card"><?php echo wp_kses( xrv_card_head( 'xrv-sec-watchdisplay', 'play', __( 'Watch page display', 'xrv-video-gallery' ), esc_html__( 'How each video\'s own page looks, and how a video with a dedicated URL redirects. Galleries use the Browse defaults above.', 'xrv-video-gallery' ) ), xrv_admin_tags() ); ?>
+				<div class="xrv-card"><?php echo wp_kses( xrvgal_card_head( 'xrv-sec-watchdisplay', 'play', __( 'Watch page display', 'xrv-video-gallery' ), esc_html__( 'How each video\'s own page looks, and how a video with a dedicated URL redirects. Galleries use the Browse defaults above.', 'xrv-video-gallery' ) ), xrvgal_admin_tags() ); ?>
 				<table class="form-table" role="presentation">
 					<tr>
 						<th scope="row"><label for="xrv-watchmeta"><?php esc_html_e( 'Text under the player', 'xrv-video-gallery' ); ?></label></th>
 						<td>
-							<select id="xrv-watchmeta" name="xrv_settings[watch_meta]">
+							<select id="xrv-watchmeta" name="xrvgal_settings[watch_meta]">
 								<option value="full"    <?php selected( $s['watch_meta'], 'full' ); ?>><?php esc_html_e( 'Full: title, description and tags', 'xrv-video-gallery' ); ?></option>
 								<option value="compact" <?php selected( $s['watch_meta'], 'compact' ); ?>><?php esc_html_e( 'Compact: title and description', 'xrv-video-gallery' ); ?></option>
 								<option value="title"   <?php selected( $s['watch_meta'], 'title' ); ?>><?php esc_html_e( 'Title only', 'xrv-video-gallery' ); ?></option>
@@ -5792,7 +5989,7 @@ function xrv_render_settings_page() {
 					<tr>
 						<th scope="row"><label for="xrv-watchdesc"><?php esc_html_e( 'Description', 'xrv-video-gallery' ); ?></label></th>
 						<td>
-							<select id="xrv-watchdesc" name="xrv_settings[watch_desc]">
+							<select id="xrv-watchdesc" name="xrvgal_settings[watch_desc]">
 								<option value="plain" <?php selected( $s['watch_desc'], 'plain' ); ?>><?php esc_html_e( 'Plain text', 'xrv-video-gallery' ); ?></option>
 								<option value="rich"  <?php selected( $s['watch_desc'], 'rich' ); ?>><?php esc_html_e( 'Rich: keep line breaks and make web addresses clickable', 'xrv-video-gallery' ); ?></option>
 							</select>
@@ -5802,76 +5999,76 @@ function xrv_render_settings_page() {
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Chapters', 'xrv-video-gallery' ); ?></th>
 						<td>
-							<input type="hidden" name="xrv_settings[chapters_auto]" value="0">
-							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[chapters_auto]" value="1" <?php checked( ! empty( $s['chapters_auto'] ) ); ?>> <?php esc_html_e( 'Read chapters from the description when a video has none typed in', 'xrv-video-gallery' ); ?></label>
-							<input type="hidden" name="xrv_settings[watch_chapters]" value="0">
-							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrv_settings[watch_chapters]" value="1" <?php checked( ! empty( $s['watch_chapters'] ) ); ?>> <?php esc_html_e( 'Show a clickable chapter list under the player', 'xrv-video-gallery' ); ?></label>
+							<input type="hidden" name="xrvgal_settings[chapters_auto]" value="0">
+							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrvgal_settings[chapters_auto]" value="1" <?php checked( ! empty( $s['chapters_auto'] ) ); ?>> <?php esc_html_e( 'Read chapters from the description when a video has none typed in', 'xrv-video-gallery' ); ?></label>
+							<input type="hidden" name="xrvgal_settings[watch_chapters]" value="0">
+							<label style="display:block;margin-bottom:6px"><input type="checkbox" name="xrvgal_settings[watch_chapters]" value="1" <?php checked( ! empty( $s['watch_chapters'] ) ); ?>> <?php esc_html_e( 'Show a clickable chapter list under the player', 'xrv-video-gallery' ); ?></label>
 							<p class="description" style="max-width:760px"><?php esc_html_e( 'A description counts when it follows YouTube\'s own rule: at least three lines that start with a time, in order, the first at 0:00. Both options also feed the key-moments markup for Google.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="xrv-ctawhen"><?php esc_html_e( 'Call to action', 'xrv-video-gallery' ); ?></label></th>
 						<td>
-							<select id="xrv-ctawhen" name="xrv_settings[cta_when]">
+							<select id="xrv-ctawhen" name="xrvgal_settings[cta_when]">
 								<option value="off"   <?php selected( $s['cta_when'], 'off' ); ?>><?php esc_html_e( 'Off', 'xrv-video-gallery' ); ?></option>
 								<option value="below" <?php selected( $s['cta_when'], 'below' ); ?>><?php esc_html_e( 'Under the player on the video\'s own page', 'xrv-video-gallery' ); ?></option>
 								<option value="end"   <?php selected( $s['cta_when'], 'end' ); ?>><?php esc_html_e( 'Over the player when a video ends, everywhere', 'xrv-video-gallery' ); ?></option>
 								<option value="both"  <?php selected( $s['cta_when'], 'both' ); ?>><?php esc_html_e( 'Both', 'xrv-video-gallery' ); ?></option>
 							</select>
-							<p><label for="xrv-ctalabel"><?php esc_html_e( 'Button text', 'xrv-video-gallery' ); ?></label><br><input type="text" id="xrv-ctalabel" name="xrv_settings[cta_label]" value="<?php echo esc_attr( $s['cta_label'] ); ?>" class="regular-text"></p>
-							<p><label for="xrv-ctaurl"><?php esc_html_e( 'Button link', 'xrv-video-gallery' ); ?></label><br><input type="url" id="xrv-ctaurl" name="xrv_settings[cta_url]" value="<?php echo esc_attr( $s['cta_url'] ); ?>" class="regular-text" placeholder="https://"></p>
+							<p><label for="xrv-ctalabel"><?php esc_html_e( 'Button text', 'xrv-video-gallery' ); ?></label><br><input type="text" id="xrv-ctalabel" name="xrvgal_settings[cta_label]" value="<?php echo esc_attr( $s['cta_label'] ); ?>" class="regular-text"></p>
+							<p><label for="xrv-ctaurl"><?php esc_html_e( 'Button link', 'xrv-video-gallery' ); ?></label><br><input type="url" id="xrv-ctaurl" name="xrvgal_settings[cta_url]" value="<?php echo esc_attr( $s['cta_url'] ); ?>" class="regular-text" placeholder="https://"></p>
 							<p class="description" style="max-width:760px"><?php esc_html_e( 'Needs both the text and the link. The end-of-video button works for YouTube, Vimeo and self-hosted files. For a YouTube subscribe button, link to your channel address with ?sub_confirmation=1 at the end.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Watch tracking', 'xrv-video-gallery' ); ?></th>
 						<td>
-							<input type="hidden" name="xrv_settings[track_progress]" value="0">
-							<label><input type="checkbox" name="xrv_settings[track_progress]" value="1" <?php checked( ! empty( $s['track_progress'] ) ); ?>> <?php esc_html_e( 'Send video_progress (25, 50 and 75 percent) and video_complete to the dataLayer', 'xrv-video-gallery' ); ?></label>
+							<input type="hidden" name="xrvgal_settings[track_progress]" value="0">
+							<label><input type="checkbox" name="xrvgal_settings[track_progress]" value="1" <?php checked( ! empty( $s['track_progress'] ) ); ?>> <?php esc_html_e( 'Send video_progress (25, 50 and 75 percent) and video_complete to the dataLayer', 'xrv-video-gallery' ); ?></label>
 							<p class="description" style="max-width:760px"><?php esc_html_e( 'For YouTube, Vimeo and self-hosted files, in galleries and on video pages. Percentages count seconds actually played, so skipping ahead does not count as watching. No extra script is loaded.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Video sitemap', 'xrv-video-gallery' ); ?></th>
 						<td>
-							<input type="hidden" name="xrv_settings[video_sitemap]" value="0">
-							<label><input type="checkbox" name="xrv_settings[video_sitemap]" value="1" <?php checked( ! empty( $s['video_sitemap'] ) ); ?>> <?php esc_html_e( 'Publish a video sitemap and list it in robots.txt', 'xrv-video-gallery' ); ?></label>
+							<input type="hidden" name="xrvgal_settings[video_sitemap]" value="0">
+							<label><input type="checkbox" name="xrvgal_settings[video_sitemap]" value="1" <?php checked( ! empty( $s['video_sitemap'] ) ); ?>> <?php esc_html_e( 'Publish a video sitemap and list it in robots.txt', 'xrv-video-gallery' ); ?></label>
 							<p class="description" style="max-width:760px"><?php
 								/* translators: %s: the sitemap address. */
-								echo wp_kses( sprintf( __( 'Address: %s. Lists every published video that has its own page. Leave it off if your SEO plugin already makes a video sitemap.', 'xrv-video-gallery' ), '<code>' . esc_html( xrv_video_sitemap_url() ) . '</code>' ), array( 'code' => array() ) );
+								echo wp_kses( sprintf( __( 'Address: %s. Lists every published video that has its own page. Leave it off if your SEO plugin already makes a video sitemap.', 'xrv-video-gallery' ), '<code>' . esc_html( xrvgal_video_sitemap_url() ) . '</code>' ), array( 'code' => array() ) );
 							?></p>
 						</td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="xrv-dedstatus"><?php esc_html_e( 'Dedicated URL redirect', 'xrv-video-gallery' ); ?></label></th>
 						<td>
-							<select id="xrv-dedstatus" name="xrv_settings[dedicated_status]">
+							<select id="xrv-dedstatus" name="xrvgal_settings[dedicated_status]">
 								<option value="301" <?php selected( (int) $s['dedicated_status'], 301 ); ?>><?php esc_html_e( '301 Permanent', 'xrv-video-gallery' ); ?></option>
 								<option value="302" <?php selected( (int) $s['dedicated_status'], 302 ); ?>><?php esc_html_e( '302 Temporary', 'xrv-video-gallery' ); ?></option>
 							</select>
-							<p class="description" style="max-width:760px"><?php esc_html_e( 'When a video has a dedicated URL, the video\'s own address redirects there. Use 302 while a migration is in progress (browsers and search engines do not cache it), and 301 once the URLs are final. The xrv_dedicated_redirect_status filter can still override it per video.', 'xrv-video-gallery' ); ?></p>
+							<p class="description" style="max-width:760px"><?php esc_html_e( 'When a video has a dedicated URL, the video\'s own address redirects there. Use 302 while a migration is in progress (browsers and search engines do not cache it), and 301 once the URLs are final. The xrvgal_dedicated_redirect_status filter can still override it per video.', 'xrv-video-gallery' ); ?></p>
 						</td>
 					</tr>
 				</table>
 				</div>
-				<div class="xrv-card"><h2 class="title" id="xrv-sec-sync"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'sync' ), xrv_admin_tags() ); ?></span>Automatic channel sync</h2>
+				<div class="xrv-card"><h2 class="title" id="xrv-sec-sync"><span class="xrv-ico"><?php echo wp_kses( xrvgal_admin_icon( 'sync' ), xrvgal_admin_tags() ); ?></span>Automatic channel sync</h2>
 			<p class="description" style="max-width:780px">Poll a YouTube channel or playlist and add any <strong>new</strong> uploads to the library automatically. Videos already in the library (matched by video ID) are skipped, so it is always safe to run. <?php echo '' === $key ? 'With no API key it reads YouTube\'s public feed: the latest 15 videos, no durations, and the address must be a <code>/channel/UC…</code> or playlist one. A free key above lifts all three limits.' : 'It uses the YouTube Data API key above.'; ?></p>
 			<table class="form-table" role="presentation">
 				<tr>
 					<th scope="row"><label for="xrv-sync-url">Channel or playlist URL</label></th>
-					<td><input type="url" id="xrv-sync-url" name="xrv_settings[sync_url]" value="<?php echo esc_attr( $s['sync_url'] ); ?>" class="regular-text" placeholder="https://www.youtube.com/@yourchannel">
+					<td><input type="url" id="xrv-sync-url" name="xrvgal_settings[sync_url]" value="<?php echo esc_attr( $s['sync_url'] ); ?>" class="regular-text" placeholder="https://www.youtube.com/@yourchannel">
 					<p class="description">A channel URL (<code>/@handle</code>, <code>/channel/UC…</code>, <code>/user/…</code>) or a <code>?list=…</code> playlist URL.</p></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-sync-freq">Check frequency</label></th>
-					<td><select id="xrv-sync-freq" name="xrv_settings[sync_freq]">
+					<td><select id="xrv-sync-freq" name="xrvgal_settings[sync_freq]">
 						<?php foreach ( array( 'off' => 'On demand only (recommended)', 'daily' => 'Daily (most frequent we recommend)', 'weekly' => 'Weekly', 'monthly' => 'Monthly', 'hourly' => 'Hourly (not recommended)' ) as $val => $lbl ) {
 							echo '<option value="' . esc_attr( $val ) . '" ' . selected( $s['sync_freq'], $val, false ) . '>' . esc_html( $lbl ) . '</option>';
 						} ?>
 					</select>
 					<p class="description"><strong>On demand only</strong> is the default and what we recommend: nothing is scheduled and the library updates only when you click <a href="#xrv-sec-syncnow"><em>Sync now</em></a> below. If you do automate, keep it to <strong>daily at most</strong> &mdash; a video library rarely changes hour to hour, so hourly checks just burn YouTube API quota with nothing new to show.
 					<?php
-					$next = wp_next_scheduled( 'xrv_sync_event' );
+					$next = wp_next_scheduled( 'xrvgal_sync_event' );
 					if ( $next ) {
 						$tz = function_exists( 'wp_timezone_string' ) ? wp_timezone_string() : (string) get_option( 'timezone_string' );
 						echo ' Next automatic check: <strong>' . esc_html( get_date_from_gmt( gmdate( 'Y-m-d H:i:s', $next ), 'M j, Y g:i a' ) ) . '</strong>' . ( '' !== $tz ? ' (' . esc_html( $tz ) . ')' : ' (site time)' ) . '.';
@@ -5880,7 +6077,7 @@ function xrv_render_settings_page() {
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-sync-status">Add new videos as</label></th>
-					<td><select id="xrv-sync-status" name="xrv_settings[sync_status]">
+					<td><select id="xrv-sync-status" name="xrvgal_settings[sync_status]">
 						<option value="publish" <?php selected( $s['sync_status'], 'publish' ); ?>>Published (live immediately)</option>
 						<option value="draft" <?php selected( $s['sync_status'], 'draft' ); ?>>Draft (review before publishing)</option>
 					</select>
@@ -5888,12 +6085,12 @@ function xrv_render_settings_page() {
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-sync-max">Videos to check</label></th>
-					<td><input type="number" id="xrv-sync-max" name="xrv_settings[sync_max]" value="<?php echo esc_attr( (int) $s['sync_max'] ); ?>" min="1" max="50" class="small-text">
+					<td><input type="number" id="xrv-sync-max" name="xrvgal_settings[sync_max]" value="<?php echo esc_attr( (int) $s['sync_max'] ); ?>" min="1" max="50" class="small-text">
 					<p class="description">How many of the channel's most recent uploads to scan each run (1&ndash;50).</p></td>
 				</tr>
 				<tr>
 					<th scope="row"><label for="xrv-sync-since"><?php esc_html_e( 'Only videos published since', 'xrv-video-gallery' ); ?></label></th>
-					<td><input type="date" id="xrv-sync-since" name="xrv_settings[sync_since]" value="<?php echo esc_attr( $s['sync_since'] ); ?>">
+					<td><input type="date" id="xrv-sync-since" name="xrvgal_settings[sync_since]" value="<?php echo esc_attr( $s['sync_since'] ); ?>">
 					<p class="description"><?php esc_html_e( 'Optional. Sync skips any video YouTube says was published before this day (site time). Leave blank to consider every upload the scan finds.', 'xrv-video-gallery' ); ?></p></td>
 				</tr>
 			</table>
@@ -5904,18 +6101,18 @@ function xrv_render_settings_page() {
 
 		<?php
 		// Video URLs — write-once permalink structure (its own form; not a Settings-API save).
-		$pl = xrv_permalinks();
+		$pl = xrvgal_permalinks();
 		// 2.11.0: every example is the FULL address, with the permalink front unless it is switched off (2.15.0;
 		// by default /blog/%category%/%postname%/ puts them at /blog/{base}/{slug}/). The result notice is
 		// picked from fixed text by a whitelisted code; nothing from the query string is ever printed.
-		$urls_front = xrv_permalink_front();
-		$urls_root  = xrv_video_base_url( '' ); // home plus the front in use, e.g. https://example.org/blog/
+		$urls_front = xrvgal_permalink_front();
+		$urls_root  = xrvgal_video_base_url( '' ); // home plus the front in use, e.g. https://example.org/blog/
 		$urls_tail  = ( '/' === substr( user_trailingslashit( 'x' ), -1 ) ) ? '/' : '';
-		$urls_state = isset( $_GET['xrv_urls'] ) ? sanitize_key( wp_unslash( $_GET['xrv_urls'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only
-		$urls_code  = isset( $_GET['xrv_code'] ) ? sanitize_key( wp_unslash( $_GET['xrv_code'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only
+		$urls_state = isset( $_GET['xrvgal_urls'] ) ? sanitize_key( wp_unslash( $_GET['xrvgal_urls'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only
+		$urls_code  = isset( $_GET['xrvgal_code'] ) ? sanitize_key( wp_unslash( $_GET['xrvgal_code'] ) ) : ''; // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only
 		$urls_errors = array(
 			/* translators: 1: the permalink front, e.g. "blog". 2: an example full video URL. */
-			'base_has_front' => sprintf( __( 'Not saved. Enter the base without the permalink front "%1$s", which has its own setting below. With the current setting, "videos" gives %2$s', 'xrv-video-gallery' ), $urls_front, xrv_video_base_url( 'videos', 'example-video' ) ),
+			'base_has_front' => sprintf( __( 'Not saved. Enter the base without the permalink front "%1$s", which has its own setting below. With the current setting, "videos" gives %2$s', 'xrv-video-gallery' ), $urls_front, xrvgal_video_base_url( 'videos', 'example-video' ) ),
 			'invalid'        => __( 'Not saved. That URL base could not be used, so nothing was changed.', 'xrv-video-gallery' ),
 		);
 		$urls_notice = '';
@@ -5928,10 +6125,10 @@ function xrv_render_settings_page() {
 		}
 		?>
 		<div class="xrv-card">
-			<h2 class="title" id="xrv-sec-urls"><span class="xrv-ico"><?php echo wp_kses( xrv_admin_icon( 'link' ), xrv_admin_tags() ); ?></span>Video URLs</h2>
+			<h2 class="title" id="xrv-sec-urls"><span class="xrv-ico"><?php echo wp_kses( xrvgal_admin_icon( 'link' ), xrvgal_admin_tags() ); ?></span>Video URLs</h2>
 			<?php if ( '' !== $urls_notice ) { echo '<div style="padding-top:14px">' . $urls_notice . '</div>'; } // phpcs:ignore WordPress.Security.EscapeOutput -- built from escaped fixed text above ?>
 			<?php $pub_count = (int) wp_count_posts( 'xroad_video' )->publish; ?>
-			<p style="margin:.2em 0 0"><?php esc_html_e( 'Active now:', 'xrv-video-gallery' ); ?> <code><?php echo esc_html( xrv_video_base_url( $pl['single'], '{slug}' ) ); ?></code><?php if ( '' !== $pl['archive'] ) { echo ' &nbsp;&middot;&nbsp; ' . esc_html__( 'Collection', 'xrv-video-gallery' ) . ' <code>' . esc_html( xrv_video_base_url( $pl['archive'] ) ) . '</code>'; } ?> &nbsp;&middot;&nbsp; <strong><?php echo (int) $pub_count; ?></strong> published video<?php echo 1 === $pub_count ? '' : 's'; ?> using it.</p>
+			<p style="margin:.2em 0 0"><?php esc_html_e( 'Active now:', 'xrv-video-gallery' ); ?> <code><?php echo esc_html( xrvgal_video_base_url( $pl['single'], '{slug}' ) ); ?></code><?php if ( '' !== $pl['archive'] ) { echo ' &nbsp;&middot;&nbsp; ' . esc_html__( 'Collection', 'xrv-video-gallery' ) . ' <code>' . esc_html( xrvgal_video_base_url( $pl['archive'] ) ) . '</code>'; } ?> &nbsp;&middot;&nbsp; <strong><?php echo (int) $pub_count; ?></strong> published video<?php echo 1 === $pub_count ? '' : 's'; ?> using it.</p>
 			<?php if ( '' !== $urls_front ) : ?>
 			<p class="description" style="margin:0;padding-bottom:4px"><?php
 				printf(
@@ -5947,8 +6144,8 @@ function xrv_render_settings_page() {
 			<?php endif; ?>
 
 			<div class="xrv-warn">
-				<?php if ( $pub_count > 0 ) : ?><p style="margin:0 0 .5em"><strong>&#9888; <?php echo (int) $pub_count; ?> published video URL<?php echo 1 === $pub_count ? ' is' : 's are'; ?> already live under <code><?php echo esc_html( xrv_video_base_url( $pl['single'] ) ); ?></code>.</strong> Run the two-part test below before you change the base.</p><?php endif; ?>
-				<p style="margin:0 0 .5em"><strong>Changing a URL that is already live is a one-way SEO risk.</strong> The default <code><?php echo esc_html( xrv_video_base_url( 'video' ) ); ?></code> is safe for a fresh setup. Once a video URL has been published, changing its base breaks every existing link to it and can drop its search rankings. (Also pick a base that is not already a page slug on this site, or they will collide.)</p>
+				<?php if ( $pub_count > 0 ) : ?><p style="margin:0 0 .5em"><strong>&#9888; <?php echo (int) $pub_count; ?> published video URL<?php echo 1 === $pub_count ? ' is' : 's are'; ?> already live under <code><?php echo esc_html( xrvgal_video_base_url( $pl['single'] ) ); ?></code>.</strong> Run the two-part test below before you change the base.</p><?php endif; ?>
+				<p style="margin:0 0 .5em"><strong>Changing a URL that is already live is a one-way SEO risk.</strong> The default <code><?php echo esc_html( xrvgal_video_base_url( 'video' ) ); ?></code> is safe for a fresh setup. Once a video URL has been published, changing its base breaks every existing link to it and can drop its search rankings. (Also pick a base that is not already a page slug on this site, or they will collide.)</p>
 				<p style="margin:0 0 .35em"><strong>Run this two-part test before changing a base that is in use. If EITHER is true, do not change it. It is a showstopper:</strong></p>
 				<ol style="margin:0 0 .5em 1.4em">
 					<li><strong>Organic traffic.</strong> Is any URL under this base getting search or organic visits? Check Search Console or analytics, filtered to the path.</li>
@@ -5958,24 +6155,24 @@ function xrv_render_settings_page() {
 			</div>
 
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
-				<input type="hidden" name="action" value="xrv_lock_urls">
-				<?php wp_nonce_field( 'xrv_lock_urls' ); ?>
+				<input type="hidden" name="action" value="xrvgal_lock_urls">
+				<?php wp_nonce_field( 'xrvgal_lock_urls' ); ?>
 				<table class="form-table" role="presentation">
 					<tr>
 						<th scope="row"><label for="xrv-single">Single video base</label></th>
-						<td><code><?php echo esc_html( $urls_root ); ?></code> <input type="text" id="xrv-single" name="xrv_single" value="<?php echo esc_attr( $pl['single'] ); ?>" style="width:200px"> <code><?php echo esc_html( '/{slug}' . $urls_tail ); ?></code>
-						<p class="description"><?php esc_html_e( 'A single video\'s own page, e.g.', 'xrv-video-gallery' ); ?> <code>video</code> &rarr; <code><?php echo esc_html( xrv_video_base_url( 'video', 'my-clip' ) ); ?></code></p></td>
+						<td><code><?php echo esc_html( $urls_root ); ?></code> <input type="text" id="xrv-single" name="xrvgal_single" value="<?php echo esc_attr( $pl['single'] ); ?>" style="width:200px"> <code><?php echo esc_html( '/{slug}' . $urls_tail ); ?></code>
+						<p class="description"><?php esc_html_e( 'A single video\'s own page, e.g.', 'xrv-video-gallery' ); ?> <code>video</code> &rarr; <code><?php echo esc_html( xrvgal_video_base_url( 'video', 'my-clip' ) ); ?></code></p></td>
 					</tr>
 					<tr>
 						<th scope="row"><label for="xrv-archive">Collection base</label></th>
-						<td><code><?php echo esc_html( $urls_root ); ?></code> <input type="text" id="xrv-archive" name="xrv_archive" value="<?php echo esc_attr( $pl['archive'] ); ?>" style="width:200px" placeholder="(none)"> <code>/</code>
-						<p class="description"><?php esc_html_e( 'Optional archive listing every video, e.g.', 'xrv-video-gallery' ); ?> <code>videos</code> &rarr; <code><?php echo esc_html( xrv_video_base_url( 'videos' ) ); ?></code>. <?php esc_html_e( 'Blank = videos via shortcode/block only.', 'xrv-video-gallery' ); ?></p></td>
+						<td><code><?php echo esc_html( $urls_root ); ?></code> <input type="text" id="xrv-archive" name="xrvgal_archive" value="<?php echo esc_attr( $pl['archive'] ); ?>" style="width:200px" placeholder="(none)"> <code>/</code>
+						<p class="description"><?php esc_html_e( 'Optional archive listing every video, e.g.', 'xrv-video-gallery' ); ?> <code>videos</code> &rarr; <code><?php echo esc_html( xrvgal_video_base_url( 'videos' ) ); ?></code>. <?php esc_html_e( 'Blank = videos via shortcode/block only.', 'xrv-video-gallery' ); ?></p></td>
 					</tr>
 					<?php if ( '' !== $urls_front ) : ?>
 					<tr>
 						<th scope="row"><?php esc_html_e( 'Permalink front', 'xrv-video-gallery' ); ?></th>
-						<td><input type="hidden" name="xrv_front_shown" value="1">
-						<label><input type="checkbox" id="xrv-no-front" name="xrv_no_front" value="1"<?php checked( ! $pl['front'] ); ?>> <?php
+						<td><input type="hidden" name="xrvgal_front_shown" value="1">
+						<label><input type="checkbox" id="xrv-no-front" name="xrvgal_no_front" value="1"<?php checked( ! $pl['front'] ); ?>> <?php
 							/* translators: %s: the permalink front, e.g. "blog". */
 							echo esc_html( sprintf( __( 'Leave /%s/ out of video URLs', 'xrv-video-gallery' ), $urls_front ) ); ?></label>
 						<p class="description"><?php
@@ -5985,7 +6182,7 @@ function xrv_render_settings_page() {
 					<?php endif; ?>
 					<tr>
 						<th scope="row">Confirm</th>
-						<td><label><input type="checkbox" name="xrv_confirm" value="1"> I have run the two-part test (organic traffic + inbound links) for any base already in use, or this is a fresh setup with no published video URLs yet.</label></td>
+						<td><label><input type="checkbox" name="xrvgal_confirm" value="1"> I have run the two-part test (organic traffic + inbound links) for any base already in use, or this is a fresh setup with no published video URLs yet.</label></td>
 					</tr>
 				</table>
 				<p><?php submit_button( 'Save video URLs', 'primary', 'submit', false ); ?></p>
@@ -5997,10 +6194,10 @@ function xrv_render_settings_page() {
 			// Watch Page Controls — the standalone-page switch for the whole library, grouped beside Video URLs
 			// (watch pages ARE the per-video URLs). Its OWN form (posts to admin-post.php), a sibling of the
 			// settings form above. Per-video + selective bulk control live in the editor and the All Videos list.
-			echo wp_kses( xrv_card_head( 'xrv-sec-watch', 'play', 'Watch Page Controls', 'Turn the standalone watch page on or off for every video at once. Per-video control is in each video&rsquo;s editor; selective bulk control is on the All Videos list.' ), xrv_admin_tags() );
-			wp_nonce_field( 'xrv_watch_all' );
+			echo wp_kses( xrvgal_card_head( 'xrv-sec-watch', 'play', 'Watch Page Controls', 'Turn the standalone watch page on or off for every video at once. Per-video control is in each video&rsquo;s editor; selective bulk control is on the All Videos list.' ), xrvgal_admin_tags() );
+			wp_nonce_field( 'xrvgal_watch_all' );
 			?>
-			<input type="hidden" name="action" value="xrv_watch_all">
+			<input type="hidden" name="action" value="xrvgal_watch_all">
 			<p style="padding-bottom:6px;margin-top:4px">
 				<button type="submit" name="state" value="0" class="button button-primary">Turn off all watch pages</button>
 				<button type="submit" name="state" value="1" class="button">Turn all back on</button>
@@ -6010,10 +6207,10 @@ function xrv_render_settings_page() {
 
 		<?php
 		// On-demand sync (separate form: it performs an action, not a settings save).
-		if ( isset( $_GET['xrv_synced'] ) && 'busy' === sanitize_key( wp_unslash( $_GET['xrv_synced'] ) ) ) {
+		if ( isset( $_GET['xrvgal_synced'] ) && 'busy' === sanitize_key( wp_unslash( $_GET['xrvgal_synced'] ) ) ) {
 			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'Another sync or WP-CLI run is changing the library right now, so nothing was synced. Try again in a few minutes.', 'xrv-video-gallery' ) . '</p></div>';
-		} elseif ( isset( $_GET['xrv_synced'] ) ) {
-			$last = get_option( 'xrv_sync_last', array() );
+		} elseif ( isset( $_GET['xrvgal_synced'] ) ) {
+			$last = get_option( 'xrvgal_sync_last', array() );
 			if ( ! empty( $last['ok'] ) ) {
 				$msg = sprintf( 'Sync complete: checked %d, added %d new video%s.', (int) $last['checked'], (int) $last['added'], 1 === (int) $last['added'] ? '' : 's' );
 				if ( ! empty( $last['titles'] ) ) { $msg .= ' (' . esc_html( implode( ', ', array_map( 'sanitize_text_field', $last['titles'] ) ) ) . ')'; }
@@ -6027,15 +6224,15 @@ function xrv_render_settings_page() {
 		}
 		?>
 		<div class="xrv-card">
-			<?php echo wp_kses( xrv_card_head( 'xrv-sec-syncnow', 'play', 'Run a one-time sync now', 'A manual, on-demand check of the channel using the settings above &mdash; nothing is scheduled, it runs once. This is the recommended way to use sync. Save your changes first if you just edited them.' ), xrv_admin_tags() ); ?>
+			<?php echo wp_kses( xrvgal_card_head( 'xrv-sec-syncnow', 'play', 'Run a one-time sync now', 'A manual, on-demand check of the channel using the settings above &mdash; nothing is scheduled, it runs once. This is the recommended way to use sync. Save your changes first if you just edited them.' ), xrvgal_admin_tags() ); ?>
 			<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>">
-				<input type="hidden" name="action" value="xrv_sync_now">
-				<?php wp_nonce_field( 'xrv_sync_now' ); ?>
+				<input type="hidden" name="action" value="xrvgal_sync_now">
+				<?php wp_nonce_field( 'xrvgal_sync_now' ); ?>
 				<?php submit_button( 'Sync now', 'primary', 'submit', false, empty( $s['sync_url'] ) ? array( 'disabled' => 'disabled' ) : array() ); ?>
 				<?php if ( empty( $s['sync_url'] ) ) { echo '<span class="description" style="margin-left:10px">Add a channel or playlist URL above to enable this.</span>'; } ?>
 			</form>
 			<?php
-			$last = get_option( 'xrv_sync_last', array() );
+			$last = get_option( 'xrvgal_sync_last', array() );
 			if ( ! empty( $last['time'] ) ) {
 				echo '<p class="description" style="margin:0;padding-bottom:16px">Last run: <strong>' . esc_html( get_date_from_gmt( get_gmt_from_date( $last['time'] ), 'M j, Y g:i a' ) ) . '</strong> &mdash; ' . ( ! empty( $last['ok'] ) ? esc_html( sprintf( /* translators: 1: videos checked, 2: added, 3: skipped, 4: deferred to the next run. */ __( 'checked %1$d, added %2$d, skipped %3$d, deferred %4$d.', 'xrv-video-gallery' ), (int) $last['checked'], (int) $last['added'], (int) ( $last['skipped'] ?? 0 ), (int) ( $last['deferred'] ?? 0 ) ) ) : esc_html( $last['msg'] ) ) . ( ! empty( $last['api_msg'] ) && ! empty( $last['ok'] ) ? ' ' . esc_html( $last['api_msg'] ) : '' ) . '</p>';
 			}
@@ -6044,7 +6241,7 @@ function xrv_render_settings_page() {
 
 		<?php
 		// Help / FAQ — the same bold-carat accordion used throughout, gathered as a quick-reference card.
-		xrv_faq_card( 'xrv-sec-faq', 'Questions & answers', array(
+		xrvgal_faq_card( 'xrv-sec-faq', 'Questions & answers', array(
 			'Which consent mode should I choose?' =>
 				wp_kses_post( __( '<p><strong>Global</strong> fits almost everyone: EU / UK / EEA / Swiss visitors get a one-time opt-in prompt, everyone else plays in one click, and no visitor\'s browser contacts YouTube before they click play. (If you turn on <em>Warm-up on hover</em>, visitors who need no prompt open a cookie-free connection when they hover a video.) Pick <strong>Strict</strong> to prompt every visitor worldwide (the most cautious setting), or <strong>Facade only</strong> to drop the prompt entirely: still cookie-free until the click, just with no extra notice.</p>', 'xrv-video-gallery' ) ),
 			'Do I need the YouTube Data API key?' =>
@@ -6064,7 +6261,7 @@ function xrv_render_settings_page() {
 }
 
 /* ---- Normalize a taxonomy field from an import record: array OR comma/pipe/semicolon string -> clean name list ---- */
-function xrv_import_term_list( $val ) {
+function xrvgal_import_term_list( $val ) {
 	if ( is_array( $val ) ) { $parts = $val; }
 	elseif ( is_string( $val ) && '' !== trim( $val ) ) { $parts = preg_split( '/[|;,]+/', $val ); }
 	else { return array(); }
@@ -6077,7 +6274,7 @@ function xrv_import_term_list( $val ) {
  * (leave the video's existing/default state), '0' = no standalone watch page, '1' = on. Accepts string,
  * number, or JSON boolean — `false`/`"0"`/`"no"`/`"off"`/`"none"` all map to off, so a hand-authored
  * file can turn the watch page off without knowing the exact stored value. */
-function xrv_norm_watch_page( $val ) {
+function xrvgal_norm_watch_page( $val ) {
 	if ( ! isset( $val ) || null === $val || '' === $val ) { return ''; }
 	if ( is_bool( $val ) ) { return $val ? '1' : '0'; }
 	$s = strtolower( trim( (string) $val ) );
@@ -6085,37 +6282,37 @@ function xrv_norm_watch_page( $val ) {
 }
 
 /* ---- YouTube Data API helpers (only used when an API key is supplied) ---- */
-function xrv_yt_get( $path, $params, $key ) {
+function xrvgal_yt_get( $path, $params, $key ) {
 	$params['key'] = $key;
 	$res = wp_remote_get( 'https://www.googleapis.com/youtube/v3/' . $path . '?' . http_build_query( $params ), array( 'timeout' => 15 ) );
-	if ( is_wp_error( $res ) ) { return new WP_Error( 'xrv_yt', $res->get_error_message() ); }
+	if ( is_wp_error( $res ) ) { return new WP_Error( 'xrvgal_yt', $res->get_error_message() ); }
 	$body = json_decode( wp_remote_retrieve_body( $res ), true );
 	if ( 200 !== (int) wp_remote_retrieve_response_code( $res ) ) {
-		return new WP_Error( 'xrv_yt', isset( $body['error']['message'] ) ? $body['error']['message'] : 'YouTube API error.' );
+		return new WP_Error( 'xrvgal_yt', isset( $body['error']['message'] ) ? $body['error']['message'] : 'YouTube API error.' );
 	}
 	return $body;
 }
 /* 2.16.0: a channel or playlist without an API key, from the public feed YouTube publishes for it. The feed
  * holds the latest 15 public videos with title, description and date (no duration). Returns the same shape
- * as xrv_yt_videos_meta(), keyed by video ID, newest first. An /@handle address carries no channel ID and
+ * as xrvgal_yt_videos_meta(), keyed by video ID, newest first. An /@handle address carries no channel ID and
  * YouTube offers no key-free lookup for one, so it is refused with a message that says what to paste. */
-function xrv_yt_feed( $url ) {
+function xrvgal_yt_feed( $url ) {
 	if ( preg_match( '#[?&]list=([A-Za-z0-9_-]+)#', $url, $m ) ) { $q = array( 'playlist_id' => $m[1] ); }
 	elseif ( preg_match( '#youtube\.com/channel/(UC[\w-]+)#i', $url, $m ) ) { $q = array( 'channel_id' => $m[1] ); }
 	else {
-		return new WP_Error( 'xrv_yt', __( 'Without an API key, use the channel\'s /channel/UC... address or a playlist address. On YouTube: channel page, "...more", Share channel, Copy channel ID.', 'xrv-video-gallery' ) );
+		return new WP_Error( 'xrvgal_yt', __( 'Without an API key, use the channel\'s /channel/UC... address or a playlist address. On YouTube: channel page, "...more", Share channel, Copy channel ID.', 'xrv-video-gallery' ) );
 	}
-	if ( ! function_exists( 'simplexml_load_string' ) ) { return new WP_Error( 'xrv_yt', __( 'This server has no XML reader, so an API key is needed.', 'xrv-video-gallery' ) ); }
+	if ( ! function_exists( 'simplexml_load_string' ) ) { return new WP_Error( 'xrvgal_yt', __( 'This server has no XML reader, so an API key is needed.', 'xrv-video-gallery' ) ); }
 	$res = wp_safe_remote_get( 'https://www.youtube.com/feeds/videos.xml?' . http_build_query( $q ), array( 'timeout' => 15 ) );
-	if ( is_wp_error( $res ) ) { return new WP_Error( 'xrv_yt', $res->get_error_message() ); }
+	if ( is_wp_error( $res ) ) { return new WP_Error( 'xrvgal_yt', $res->get_error_message() ); }
 	$code = (int) wp_remote_retrieve_response_code( $res );
 	/* translators: %d: an HTTP status code. */
-	if ( 200 !== $code ) { return new WP_Error( 'xrv_yt', sprintf( __( 'YouTube\'s feed answered with error %d. Check the channel or playlist address.', 'xrv-video-gallery' ), $code ) ); }
+	if ( 200 !== $code ) { return new WP_Error( 'xrvgal_yt', sprintf( __( 'YouTube\'s feed answered with error %d. Check the channel or playlist address.', 'xrv-video-gallery' ), $code ) ); }
 	$prev = libxml_use_internal_errors( true );
 	$xml  = simplexml_load_string( wp_remote_retrieve_body( $res ), 'SimpleXMLElement', LIBXML_NONET );
 	libxml_clear_errors();
 	libxml_use_internal_errors( $prev );
-	if ( ! $xml ) { return new WP_Error( 'xrv_yt', __( 'YouTube\'s feed could not be read.', 'xrv-video-gallery' ) ); }
+	if ( ! $xml ) { return new WP_Error( 'xrvgal_yt', __( 'YouTube\'s feed could not be read.', 'xrv-video-gallery' ) ); }
 	$out = array();
 	foreach ( $xml->entry as $e ) {
 		$id = (string) $e->children( 'http://www.youtube.com/xml/schemas/2015' )->videoId;
@@ -6139,32 +6336,32 @@ function xrv_yt_feed( $url ) {
 	}
 	return $out;
 }
-function xrv_yt_uploads_playlist( $url, $key ) {
+function xrvgal_yt_uploads_playlist( $url, $key ) {
 	$cid = '';
 	if ( preg_match( '#youtube\.com/channel/(UC[\w-]+)#i', $url, $m ) ) {
 		$cid = $m[1];
 	} elseif ( preg_match( '#youtube\.com/@([\w.\-]+)#i', $url, $m ) ) {
-		$r = xrv_yt_get( 'channels', array( 'part' => 'contentDetails', 'forHandle' => '@' . $m[1] ), $key );
+		$r = xrvgal_yt_get( 'channels', array( 'part' => 'contentDetails', 'forHandle' => '@' . $m[1] ), $key );
 		if ( is_wp_error( $r ) ) { return $r; }
-		return $r['items'][0]['contentDetails']['relatedPlaylists']['uploads'] ?? new WP_Error( 'xrv_yt', 'Channel not found for that handle.' );
+		return $r['items'][0]['contentDetails']['relatedPlaylists']['uploads'] ?? new WP_Error( 'xrvgal_yt', 'Channel not found for that handle.' );
 	} elseif ( preg_match( '#youtube\.com/user/([\w-]+)#i', $url, $m ) ) {
-		$r = xrv_yt_get( 'channels', array( 'part' => 'contentDetails', 'forUsername' => $m[1] ), $key );
+		$r = xrvgal_yt_get( 'channels', array( 'part' => 'contentDetails', 'forUsername' => $m[1] ), $key );
 		if ( is_wp_error( $r ) ) { return $r; }
-		return $r['items'][0]['contentDetails']['relatedPlaylists']['uploads'] ?? new WP_Error( 'xrv_yt', 'Channel not found for that user.' );
+		return $r['items'][0]['contentDetails']['relatedPlaylists']['uploads'] ?? new WP_Error( 'xrvgal_yt', 'Channel not found for that user.' );
 	} elseif ( preg_match( '#youtube\.com/c/([\w-]+)#i', $url, $m ) ) {
-		$r = xrv_yt_get( 'search', array( 'part' => 'snippet', 'type' => 'channel', 'q' => $m[1], 'maxResults' => 1 ), $key );
+		$r = xrvgal_yt_get( 'search', array( 'part' => 'snippet', 'type' => 'channel', 'q' => $m[1], 'maxResults' => 1 ), $key );
 		if ( is_wp_error( $r ) ) { return $r; }
 		$cid = $r['items'][0]['id']['channelId'] ?? '';
 	}
-	if ( '' === $cid ) { return new WP_Error( 'xrv_yt', 'Could not resolve a channel from that URL.' ); }
-	$r = xrv_yt_get( 'channels', array( 'part' => 'contentDetails', 'id' => $cid ), $key );
+	if ( '' === $cid ) { return new WP_Error( 'xrvgal_yt', 'Could not resolve a channel from that URL.' ); }
+	$r = xrvgal_yt_get( 'channels', array( 'part' => 'contentDetails', 'id' => $cid ), $key );
 	if ( is_wp_error( $r ) ) { return $r; }
-	return $r['items'][0]['contentDetails']['relatedPlaylists']['uploads'] ?? new WP_Error( 'xrv_yt', 'Could not find the uploads playlist.' );
+	return $r['items'][0]['contentDetails']['relatedPlaylists']['uploads'] ?? new WP_Error( 'xrvgal_yt', 'Could not find the uploads playlist.' );
 }
-function xrv_yt_playlist_ids( $playlist_id, $key, $max = 500 ) {
+function xrvgal_yt_playlist_ids( $playlist_id, $key, $max = 500 ) {
 	$ids = array(); $page = '';
 	do {
-		$r = xrv_yt_get( 'playlistItems', array( 'part' => 'contentDetails', 'playlistId' => $playlist_id, 'maxResults' => 50, 'pageToken' => $page ), $key );
+		$r = xrvgal_yt_get( 'playlistItems', array( 'part' => 'contentDetails', 'playlistId' => $playlist_id, 'maxResults' => 50, 'pageToken' => $page ), $key );
 		if ( is_wp_error( $r ) ) { return $r; }
 		foreach ( (array) ( $r['items'] ?? array() ) as $it ) {
 			$vid = $it['contentDetails']['videoId'] ?? '';
@@ -6178,10 +6375,10 @@ function xrv_yt_playlist_ids( $playlist_id, $key, $max = 500 ) {
  * stored); 2.11.0 adds the fields channel sync gates on: privacy (status.privacyStatus), upload_status
  * (status.uploadStatus), live (snippet.liveBroadcastContent) and published_at (the full publishedAt).
  * An ID the API does not return (deleted, private, or a partial response) is simply absent. */
-function xrv_yt_videos_meta( $ids, $key ) {
+function xrvgal_yt_videos_meta( $ids, $key ) {
 	$out = array();
 	foreach ( array_chunk( $ids, 50 ) as $chunk ) {
-		$r = xrv_yt_get( 'videos', array( 'part' => 'snippet,contentDetails,status', 'id' => implode( ',', $chunk ), 'maxResults' => 50 ), $key );
+		$r = xrvgal_yt_get( 'videos', array( 'part' => 'snippet,contentDetails,status', 'id' => implode( ',', $chunk ), 'maxResults' => 50 ), $key );
 		if ( is_wp_error( $r ) ) { return $r; }
 		foreach ( (array) ( $r['items'] ?? array() ) as $it ) {
 			if ( ! is_array( $it ) || empty( $it['id'] ) || ! is_string( $it['id'] ) ) { continue; }
@@ -6202,31 +6399,31 @@ function xrv_yt_videos_meta( $ids, $key ) {
 }
 
 /* ---- Resolve a channel URL / @handle / name to a channel ID, then list its PUBLIC playlists. ---- */
-function xrv_yt_channel_id( $url, $key ) {
+function xrvgal_yt_channel_id( $url, $key ) {
 	$url = trim( (string) $url );
 	if ( preg_match( '#youtube\.com/channel/(UC[\w-]+)#i', $url, $m ) ) { return $m[1]; }
 	if ( preg_match( '#^UC[\w-]{20,}$#', $url ) ) { return $url; }
 	if ( preg_match( '#youtube\.com/@([\w.\-]+)#i', $url, $m ) || preg_match( '#^@([\w.\-]+)$#', $url, $m ) ) {
-		$r = xrv_yt_get( 'channels', array( 'part' => 'id', 'forHandle' => '@' . $m[1] ), $key );
+		$r = xrvgal_yt_get( 'channels', array( 'part' => 'id', 'forHandle' => '@' . $m[1] ), $key );
 	} elseif ( preg_match( '#youtube\.com/user/([\w-]+)#i', $url, $m ) ) {
-		$r = xrv_yt_get( 'channels', array( 'part' => 'id', 'forUsername' => $m[1] ), $key );
+		$r = xrvgal_yt_get( 'channels', array( 'part' => 'id', 'forUsername' => $m[1] ), $key );
 	} else {
 		// A /c/ vanity URL or a bare channel name: search for the channel.
 		$q = preg_match( '#youtube\.com/c/([\w-]+)#i', $url, $m ) ? $m[1] : $url;
-		if ( '' === $q ) { return new WP_Error( 'xrv_yt', 'Enter a channel URL, @handle, or name.' ); }
-		$r = xrv_yt_get( 'search', array( 'part' => 'snippet', 'type' => 'channel', 'q' => $q, 'maxResults' => 1 ), $key );
+		if ( '' === $q ) { return new WP_Error( 'xrvgal_yt', 'Enter a channel URL, @handle, or name.' ); }
+		$r = xrvgal_yt_get( 'search', array( 'part' => 'snippet', 'type' => 'channel', 'q' => $q, 'maxResults' => 1 ), $key );
 		if ( is_wp_error( $r ) ) { return $r; }
-		return $r['items'][0]['id']['channelId'] ?? new WP_Error( 'xrv_yt', 'No channel found for that name.' );
+		return $r['items'][0]['id']['channelId'] ?? new WP_Error( 'xrvgal_yt', 'No channel found for that name.' );
 	}
 	if ( is_wp_error( $r ) ) { return $r; }
-	return $r['items'][0]['id'] ?? new WP_Error( 'xrv_yt', 'Channel not found.' );
+	return $r['items'][0]['id'] ?? new WP_Error( 'xrvgal_yt', 'Channel not found.' );
 }
-function xrv_yt_channel_playlists( $url, $key ) {
-	$cid = xrv_yt_channel_id( $url, $key );
+function xrvgal_yt_channel_playlists( $url, $key ) {
+	$cid = xrvgal_yt_channel_id( $url, $key );
 	if ( is_wp_error( $cid ) ) { return $cid; }
 	$out = array(); $page = '';
 	do {
-		$r = xrv_yt_get( 'playlists', array( 'part' => 'snippet,contentDetails', 'channelId' => $cid, 'maxResults' => 50, 'pageToken' => $page ), $key );
+		$r = xrvgal_yt_get( 'playlists', array( 'part' => 'snippet,contentDetails', 'channelId' => $cid, 'maxResults' => 50, 'pageToken' => $page ), $key );
 		if ( is_wp_error( $r ) ) { return $r; }
 		foreach ( (array) ( $r['items'] ?? array() ) as $it ) {
 			$pid = $it['id'] ?? '';
@@ -6243,29 +6440,29 @@ function xrv_yt_channel_playlists( $url, $key ) {
 }
 
 /* ---- AJAX: list a channel's playlists for the Import picker (reads nothing into the library). ---- */
-add_action( 'wp_ajax_xrv_yt_playlists', 'xrv_ajax_yt_playlists' );
-function xrv_ajax_yt_playlists() {
-	check_ajax_referer( 'xrv_import', 'nonce' );
+add_action( 'wp_ajax_xrvgal_yt_playlists', 'xrvgal_ajax_yt_playlists' );
+function xrvgal_ajax_yt_playlists() {
+	check_ajax_referer( 'xrvgal_import', 'nonce' );
 	if ( ! current_user_can( 'edit_others_posts' ) ) { wp_send_json_error( array( 'msg' => 'forbidden' ) ); }
 	$key = isset( $_POST['key'] ) ? sanitize_text_field( wp_unslash( $_POST['key'] ) ) : '';
-	if ( '' === $key ) { $key = (string) get_option( 'xrv_yt_api_key', '' ); }
+	if ( '' === $key ) { $key = (string) get_option( 'xrvgal_yt_api_key', '' ); }
 	if ( '' === $key ) { wp_send_json_error( array( 'msg' => 'A YouTube Data API key is required to list playlists. Add one above or in Settings.' ) ); }
 	$channel = isset( $_POST['channel'] ) ? sanitize_text_field( wp_unslash( $_POST['channel'] ) ) : '';
 	if ( '' === trim( $channel ) ) { wp_send_json_error( array( 'msg' => 'Enter a channel URL, @handle, or name.' ) ); }
-	$lists = xrv_yt_channel_playlists( $channel, $key );
+	$lists = xrvgal_yt_channel_playlists( $channel, $key );
 	if ( is_wp_error( $lists ) ) { wp_send_json_error( array( 'msg' => $lists->get_error_message() ) ); }
 	if ( empty( $lists ) ) { wp_send_json_error( array( 'msg' => 'No public playlists found on that channel.' ) ); }
 	wp_send_json_success( array( 'playlists' => $lists ) );
 }
 
 /* ---- AJAX: dry-run preview (resolve sources -> list with new/exists status; writes nothing) ---- */
-add_action( 'wp_ajax_xrv_import_preview', 'xrv_ajax_import_preview' );
-function xrv_ajax_import_preview() {
-	check_ajax_referer( 'xrv_import', 'nonce' );
+add_action( 'wp_ajax_xrvgal_import_preview', 'xrvgal_ajax_import_preview' );
+function xrvgal_ajax_import_preview() {
+	check_ajax_referer( 'xrvgal_import', 'nonce' );
 	if ( ! current_user_can( 'edit_others_posts' ) ) { wp_send_json_error( array( 'msg' => 'You do not have permission to import.' ) ); }
 
 	$key = isset( $_POST['api_key'] ) ? sanitize_text_field( wp_unslash( $_POST['api_key'] ) ) : '';
-	if ( '' !== $key ) { update_option( 'xrv_yt_api_key', $key ); } else { $key = (string) get_option( 'xrv_yt_api_key', '' ); }
+	if ( '' !== $key ) { update_option( 'xrvgal_yt_api_key', $key ); } else { $key = (string) get_option( 'xrvgal_yt_api_key', '' ); }
 
 	$raw      = isset( $_POST['source'] ) ? wp_unslash( $_POST['source'] ) : '';
 	$raw_trim = ltrim( (string) $raw );
@@ -6278,7 +6475,7 @@ function xrv_ajax_import_preview() {
 		if ( ! is_array( $decoded ) ) { wp_send_json_error( array( 'msg' => 'That looks like JSON but could not be parsed.' ) ); }
 		foreach ( $decoded as $rec ) {
 			if ( ! is_array( $rec ) ) { continue; }
-			$rid = ! empty( $rec['id'] ) ? preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $rec['id'] ) : ( ! empty( $rec['url'] ) ? xrv_extract_video_id( (string) $rec['url'], 'youtube' ) : '' );
+			$rid = ! empty( $rec['id'] ) ? preg_replace( '/[^A-Za-z0-9_-]/', '', (string) $rec['id'] ) : ( ! empty( $rec['url'] ) ? xrvgal_extract_video_id( (string) $rec['url'], 'youtube' ) : '' );
 			if ( '' === $rid ) { continue; }
 			$ids[] = $rid;
 			$json_meta[ $rid ] = array(
@@ -6286,29 +6483,29 @@ function xrv_ajax_import_preview() {
 				'desc'       => isset( $rec['desc'] ) ? (string) $rec['desc'] : '',
 				'upload'     => isset( $rec['upload'] ) ? (string) $rec['upload'] : '',
 				'duration'   => isset( $rec['duration'] ) ? (string) $rec['duration'] : '',
-				'series'     => xrv_import_term_list( isset( $rec['series'] ) ? $rec['series'] : '' ),
-				'audience'   => xrv_import_term_list( isset( $rec['audience'] ) ? $rec['audience'] : '' ),
-				'topic'      => xrv_import_term_list( isset( $rec['topic'] ) ? $rec['topic'] : '' ),
-				'watch_page' => xrv_norm_watch_page( isset( $rec['watch_page'] ) ? $rec['watch_page'] : null ),
+				'series'     => xrvgal_import_term_list( isset( $rec['series'] ) ? $rec['series'] : '' ),
+				'audience'   => xrvgal_import_term_list( isset( $rec['audience'] ) ? $rec['audience'] : '' ),
+				'topic'      => xrvgal_import_term_list( isset( $rec['topic'] ) ? $rec['topic'] : '' ),
+				'watch_page' => xrvgal_norm_watch_page( isset( $rec['watch_page'] ) ? $rec['watch_page'] : null ),
 			);
 		}
 	} else {
 		$lines = array_values( array_filter( array_map( 'trim', preg_split( '/[\r\n,]+/', $raw ) ) ) );
 		foreach ( $lines as $line ) {
 			if ( preg_match( '#[?&]list=([A-Za-z0-9_-]+)#', $line, $m ) ) {
-				if ( '' === $key ) { xrv_import_feed( $line, $ids, $json_meta, $errors ); continue; }
-				$r = xrv_yt_playlist_ids( $m[1], $key );
+				if ( '' === $key ) { xrvgal_import_feed( $line, $ids, $json_meta, $errors ); continue; }
+				$r = xrvgal_yt_playlist_ids( $m[1], $key );
 				if ( is_wp_error( $r ) ) { $errors[] = $r->get_error_message(); continue; }
 				$ids = array_merge( $ids, $r );
 			} elseif ( preg_match( '#youtube\.com/(channel/|@|c/|user/)#i', $line ) && ! preg_match( '#[?&]v=|/(watch|embed|shorts|live)#i', $line ) ) {
-				if ( '' === $key ) { xrv_import_feed( $line, $ids, $json_meta, $errors ); continue; }
-				$pl = xrv_yt_uploads_playlist( $line, $key );
+				if ( '' === $key ) { xrvgal_import_feed( $line, $ids, $json_meta, $errors ); continue; }
+				$pl = xrvgal_yt_uploads_playlist( $line, $key );
 				if ( is_wp_error( $pl ) ) { $errors[] = $pl->get_error_message(); continue; }
-				$r = xrv_yt_playlist_ids( $pl, $key );
+				$r = xrvgal_yt_playlist_ids( $pl, $key );
 				if ( is_wp_error( $r ) ) { $errors[] = $r->get_error_message(); continue; }
 				$ids = array_merge( $ids, $r );
 			} else {
-				$vid = xrv_extract_video_id( $line, 'youtube' );
+				$vid = xrvgal_extract_video_id( $line, 'youtube' );
 				if ( $vid ) { $ids[] = $vid; } elseif ( '' !== $line ) { $errors[] = 'Could not read: ' . esc_html( mb_substr( $line, 0, 40 ) ); }
 			}
 		}
@@ -6325,7 +6522,7 @@ function xrv_ajax_import_preview() {
 	// Metadata: start from any JSON-provided fields, then fill gaps from the API when a key is present.
 	$meta = $json_meta;
 	if ( '' !== $key ) {
-		$m = xrv_yt_videos_meta( $ids, $key );
+		$m = xrvgal_yt_videos_meta( $ids, $key );
 		if ( ! is_wp_error( $m ) ) {
 			foreach ( $m as $mid => $mv ) {
 				if ( empty( $meta[ $mid ] ) ) { $meta[ $mid ] = $mv; continue; }
@@ -6336,12 +6533,12 @@ function xrv_ajax_import_preview() {
 	$rich = ( '' !== $key ) || ! empty( $json_meta );
 
 	global $wpdb;
-	$existing = array_flip( (array) $wpdb->get_col( "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_xrv_video_id'" ) );
+	$existing = array_flip( (array) $wpdb->get_col( "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_xrvgal_video_id'" ) );
 
 	$videos = array(); $new = 0;
 	foreach ( $ids as $id ) {
 		$title = $meta[ $id ]['title'] ?? '';
-		if ( '' === $title ) { $o = xrv_fetch_oembed( 'https://www.youtube.com/watch?v=' . $id, 'youtube' ); $title = $o['title'] ?? $id; }
+		if ( '' === $title ) { $o = xrvgal_fetch_oembed( 'https://www.youtube.com/watch?v=' . $id, 'youtube' ); $title = $o['title'] ?? $id; }
 		$is_existing = isset( $existing[ $id ] );
 		if ( ! $is_existing ) { $new++; }
 		$videos[] = array(
@@ -6362,16 +6559,16 @@ function xrv_ajax_import_preview() {
 }
 
 /* ---- AJAX: import a batch (create/update + sideload thumbnail). Called repeatedly by the JS. ---- */
-add_action( 'wp_ajax_xrv_import_run', 'xrv_ajax_import_run' );
+add_action( 'wp_ajax_xrvgal_import_run', 'xrvgal_ajax_import_run' );
 /** 2.16.0: add a channel's or playlist's public feed (latest 15 videos) to an import preview; no API key. */
-function xrv_import_feed( $url, &$ids, &$meta, &$errors ) {
-	$feed = xrv_yt_feed( $url );
+function xrvgal_import_feed( $url, &$ids, &$meta, &$errors ) {
+	$feed = xrvgal_yt_feed( $url );
 	if ( is_wp_error( $feed ) ) { $errors[] = $feed->get_error_message(); return; }
 	foreach ( $feed as $id => $f ) { $ids[] = (string) $id; $meta[ $id ] = $f; }
 	$errors[] = __( 'Without an API key YouTube lists only the latest 15 videos, with no durations. Add a free key to get them all.', 'xrv-video-gallery' );
 }
-function xrv_ajax_import_run() {
-	check_ajax_referer( 'xrv_import', 'nonce' );
+function xrvgal_ajax_import_run() {
+	check_ajax_referer( 'xrvgal_import', 'nonce' );
 	if ( ! current_user_can( 'edit_others_posts' ) ) { wp_send_json_error( array( 'msg' => 'forbidden' ) ); }
 
 	$overwrite = isset( $_POST['overwrite'] ) && '1' === $_POST['overwrite'];
@@ -6387,7 +6584,7 @@ function xrv_ajax_import_run() {
 		$id = isset( $v['id'] ) ? preg_replace( '/[^A-Za-z0-9_-]/', '', $v['id'] ) : '';
 		if ( '' === $id ) { $results[] = array( 'id' => '', 'status' => 'failed' ); continue; }
 
-		$ex = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'any', 'meta_key' => '_xrv_video_id', 'meta_value' => $id, 'fields' => 'ids', 'posts_per_page' => 1 ) );
+		$ex = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'any', 'meta_key' => '_xrvgal_video_id', 'meta_value' => $id, 'fields' => 'ids', 'posts_per_page' => 1 ) );
 		if ( $ex && ! $overwrite ) { $results[] = array( 'id' => $id, 'status' => 'skipped' ); continue; }
 
 		$title = isset( $v['title'] ) && '' !== $v['title'] ? sanitize_text_field( $v['title'] ) : $id;
@@ -6402,11 +6599,11 @@ function xrv_ajax_import_run() {
 			$status = 'created';
 		}
 
-		xrv_apply_youtube_meta( $pid, $id, $v );
+		xrvgal_apply_youtube_meta( $pid, $id, $v );
 
 		// Taxonomies (Series / Audience / Topic): assign by NAME, creating any term that doesn't exist yet.
-		foreach ( array( 'series' => 'xrv_series', 'audience' => 'xrv_audience', 'topic' => 'xrv_topic' ) as $field => $tax ) {
-			$names = xrv_import_term_list( isset( $v[ $field ] ) ? $v[ $field ] : '' );
+		foreach ( array( 'series' => 'xrvgal_series', 'audience' => 'xrvgal_audience', 'topic' => 'xrvgal_topic' ) as $field => $tax ) {
+			$names = xrvgal_import_term_list( isset( $v[ $field ] ) ? $v[ $field ] : '' );
 			if ( empty( $names ) || ! taxonomy_exists( $tax ) ) { continue; }
 			$term_ids = array();
 			foreach ( $names as $name ) {
@@ -6417,11 +6614,11 @@ function xrv_ajax_import_run() {
 			if ( $term_ids ) { wp_set_object_terms( $pid, $term_ids, $tax, false ); }
 		}
 
-		$short = xrv_yt_is_short( $id );
-		if ( $short ) { xrv_mark_short( $pid, $id ); }
-		if ( ! (int) get_post_meta( $pid, '_xrv_local_thumb_id', true ) ) {
-			$att = xrv_sideload_thumbnail( $pid, $id, 'youtube', $short ? xrv_thumb_candidates( $id, 'youtube', true ) : null );
-			if ( ! is_wp_error( $att ) ) { update_post_meta( $pid, '_xrv_local_thumb_id', (int) $att ); set_post_thumbnail( $pid, (int) $att ); }
+		$short = xrvgal_yt_is_short( $id );
+		if ( $short ) { xrvgal_mark_short( $pid, $id ); }
+		if ( ! (int) get_post_meta( $pid, '_xrvgal_local_thumb_id', true ) ) {
+			$att = xrvgal_sideload_thumbnail( $pid, $id, 'youtube', $short ? xrvgal_thumb_candidates( $id, 'youtube', true ) : null );
+			if ( ! is_wp_error( $att ) ) { update_post_meta( $pid, '_xrvgal_local_thumb_id', (int) $att ); set_post_thumbnail( $pid, (int) $att ); }
 		}
 		$results[] = array( 'id' => $id, 'status' => $status );
 	}
@@ -6429,20 +6626,19 @@ function xrv_ajax_import_run() {
 }
 
 /* ---- The Import admin screen ---- */
-function xrv_render_import_page() {
+function xrvgal_render_import_page() {
 	if ( ! current_user_can( 'edit_others_posts' ) ) { return; }
-	$key = (string) get_option( 'xrv_yt_api_key', '' );
+	$key = (string) get_option( 'xrvgal_yt_api_key', '' );
 	?>
 	<div class="wrap xrv-admin xrv-import">
-		<?php echo xrv_admin_css(); // phpcs:ignore WordPress.Security.EscapeOutput -- static, controlled CSS ?>
-		<?php xrv_admin_header( 'Bulk add to your library', 'Import <b>Videos</b>', 'Paste video links (one per line) or upload a list. With an optional free <a href="https://developers.google.com/youtube/v3/getting-started" target="_blank" rel="noopener">YouTube Data API key</a> you can pull a whole <strong>channel</strong> or <strong>playlist</strong> with durations, dates, and descriptions for richer schema.' ); ?>
+		<?php xrvgal_admin_header( 'Bulk add to your library', 'Import <b>Videos</b>', 'Paste video links (one per line) or upload a list. With an optional free <a href="https://developers.google.com/youtube/v3/getting-started" target="_blank" rel="noopener">YouTube Data API key</a> you can pull a whole <strong>channel</strong> or <strong>playlist</strong> with durations, dates, and descriptions for richer schema.' ); ?>
 		<ol class="xrv-steps" aria-label="How importing works">
 			<li><b>1</b> Add links or a file</li>
 			<li><b>2</b> Preview &amp; pick</li>
 			<li><b>3</b> Import to library</li>
 		</ol>
 		<div class="xrv-card">
-			<?php echo wp_kses( xrv_card_head( 'xrv-imp-add', 'upload', 'Add videos', 'Paste links, list a channel&rsquo;s playlists, or choose a file. Nothing is imported until you preview and confirm.' ), xrv_admin_tags() ); ?>
+			<?php echo wp_kses( xrvgal_card_head( 'xrv-imp-add', 'upload', 'Add videos', 'Paste links, list a channel&rsquo;s playlists, or choose a file. Nothing is imported until you preview and confirm.' ), xrvgal_admin_tags() ); ?>
 			<table class="form-table" role="presentation"><tbody>
 			<tr><th scope="row"><label for="xrv-imp-key">YouTube Data API key</label><br><span style="font-weight:400;color:#787c82;font-size:12px">optional</span></th>
 				<td><input type="text" id="xrv-imp-key" class="regular-text" value="<?php echo esc_attr( $key ); ?>" placeholder="Leave blank to import by URL (title + thumbnail only)" autocomplete="off"></td></tr>
@@ -6467,7 +6663,7 @@ function xrv_render_import_page() {
 		</div>
 
 		<?php
-		xrv_faq_card( 'xrv-imp-faq', 'Questions & answers', array(
+		xrvgal_faq_card( 'xrv-imp-faq', 'Questions & answers', array(
 			'What can I paste in the Videos box?' =>
 				'<p>One link per line. YouTube <code>watch</code> or <code>youtu.be</code> links work with no key. You can also paste a <strong>channel</strong> (<code>/channel/UC…</code>) or <code>playlist?list=…</code> URL: with no key you get its latest 15 videos, with a key the whole list (and <code>/@handle</code> addresses work).</p>',
 			'Do I need the API key to import?' =>
@@ -6481,16 +6677,13 @@ function xrv_render_import_page() {
 		) );
 		?>
 	</div>
-	<script>window.XRV_IMP = { ajax: <?php echo wp_json_encode( admin_url( 'admin-ajax.php' ) ); ?>, nonce: <?php echo wp_json_encode( wp_create_nonce( 'xrv_import' ) ); ?> };</script>
 	<?php
-	echo xrv_import_inline_js(); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- static JS
 }
 
-function xrv_import_inline_js() {
+function xrvgal_import_inline_js() {
 	return <<<'JS'
-<script>
 (function(){
-	var C = window.XRV_IMP || {};
+	var C = window.xrvgalImport || {};
 	var $ = function(s){ return document.querySelector(s); };
 	var src=$('#xrv-imp-src'), keyEl=$('#xrv-imp-key'), fileEl=$('#xrv-imp-file');
 	var statusEl=$('#xrv-imp-status'), resultsEl=$('#xrv-imp-results'), progEl=$('#xrv-imp-progress');
@@ -6505,7 +6698,7 @@ function xrv_import_inline_js() {
 	if(plBtn) plBtn.addEventListener('click', function(){
 		var ch=plCh?plCh.value.trim():''; if(!ch){ plStatus.textContent='Enter a channel first.'; return; }
 		plStatus.textContent='Loading…'; plBtn.disabled=true;
-		post('xrv_yt_playlists',{ channel:ch, key:(keyEl?keyEl.value:'') }).then(function(res){
+		post('xrvgal_yt_playlists',{ channel:ch, key:(keyEl?keyEl.value:'') }).then(function(res){
 			plBtn.disabled=false;
 			if(!res || !res.success){ plStatus.innerHTML='<span style="color:#b32d2e">'+esc((res&&res.data&&res.data.msg)||'Could not load playlists.')+'</span>'; return; }
 			var pls=res.data.playlists||[];
@@ -6521,7 +6714,7 @@ function xrv_import_inline_js() {
 
 	$('#xrv-imp-preview').addEventListener('click', function(){
 		statusEl.textContent='Resolving…'; resultsEl.innerHTML=''; progEl.innerHTML='';
-		post('xrv_import_preview',{ source:src.value, api_key:(keyEl?keyEl.value:'') }).then(function(res){
+		post('xrvgal_import_preview',{ source:src.value, api_key:(keyEl?keyEl.value:'') }).then(function(res){
 			if(!res || !res.success){ statusEl.innerHTML='<span style="color:#b32d2e">'+esc((res&&res.data&&res.data.msg)||'Preview failed.')+'</span>'; return; }
 			videos=res.data.videos; render(res.data);
 		}).catch(function(e){ statusEl.innerHTML='<span style="color:#b32d2e">Error: '+esc(String(e))+'</span>'; });
@@ -6562,7 +6755,7 @@ function xrv_import_inline_js() {
 			if(idx>=total){ $('#xrv-msg').innerHTML='<strong>Done.</strong> Created '+tally.created+' · Updated '+tally.updated+' · Skipped '+tally.skipped+(tally.failed?' · Failed '+tally.failed:'')+'. <a href="edit.php?post_type=xroad_video">View all videos &rarr;</a>'; runBtn.disabled=false; return; }
 			var batch=sel.slice(idx,idx+SIZE); idx+=SIZE;
 			var payload=batch.map(function(v){ return {id:v.id,title:v.title,duration:v.duration,upload:v.upload,desc:v.desc,series:v.series||[],audience:v.audience||[],topic:v.topic||[],watch_page:v.watch_page||''}; });
-			post('xrv_import_run',{ items:JSON.stringify(payload), overwrite:overwrite?'1':'0' }).then(function(res){
+			post('xrvgal_import_run',{ items:JSON.stringify(payload), overwrite:overwrite?'1':'0' }).then(function(res){
 				if(res && res.success && res.data && res.data.results){ res.data.results.forEach(function(r){ if(tally[r.status]!=null) tally[r.status]++; }); }
 				else { tally.failed+=batch.length; }
 				done+=batch.length; var pct=Math.round(done/total*100);
@@ -6573,7 +6766,6 @@ function xrv_import_inline_js() {
 		next();
 	}
 })();
-</script>
 JS;
 }
 
@@ -6586,43 +6778,43 @@ JS;
  * ================================================================================================= */
 
 /* Bulk Actions dropdown items on the All Videos list. */
-add_filter( 'bulk_actions-edit-xroad_video', 'xrv_bulk_actions' );
-function xrv_bulk_actions( $actions ) {
-	$actions['xrv_watch_off']       = 'Watch page: turn off';
-	$actions['xrv_watch_on']        = 'Watch page: turn on';
-	$actions['xrv_rebuild_posters'] = 'Rebuild local posters';
+add_filter( 'bulk_actions-edit-xroad_video', 'xrvgal_bulk_actions' );
+function xrvgal_bulk_actions( $actions ) {
+	$actions['xrvgal_watch_off']       = 'Watch page: turn off';
+	$actions['xrvgal_watch_on']        = 'Watch page: turn on';
+	$actions['xrvgal_rebuild_posters'] = 'Rebuild local posters';
 	return $actions;
 }
 
 /* Handle a selected-set bulk action; append a result count for the notice. WP verifies the bulk nonce
  * before this filter runs. */
-add_filter( 'handle_bulk_actions-edit-xroad_video', 'xrv_handle_bulk_actions', 10, 3 );
-function xrv_handle_bulk_actions( $redirect, $action, $ids ) {
-	if ( ! in_array( $action, array( 'xrv_watch_off', 'xrv_watch_on', 'xrv_rebuild_posters' ), true ) ) { return $redirect; }
+add_filter( 'handle_bulk_actions-edit-xroad_video', 'xrvgal_handle_bulk_actions', 10, 3 );
+function xrvgal_handle_bulk_actions( $redirect, $action, $ids ) {
+	if ( ! in_array( $action, array( 'xrvgal_watch_off', 'xrvgal_watch_on', 'xrvgal_rebuild_posters' ), true ) ) { return $redirect; }
 	if ( ! current_user_can( 'edit_others_posts' ) ) { return $redirect; }
 	$ids = array_filter( array_map( 'intval', (array) $ids ), function( $id ) { return 'xroad_video' === get_post_type( $id ); } );
 	$n = 0;
-	if ( 'xrv_rebuild_posters' === $action ) {
+	if ( 'xrvgal_rebuild_posters' === $action ) {
 		// ponytail: synchronous re-pull (one HEAD + download per video). If a large selection ever trips
 		// PHP max_execution_time, move it to a chunked AJAX run like the importer (9c).
-		foreach ( $ids as $id ) { if ( xrv_rebuild_poster( $id ) ) { $n++; } }
+		foreach ( $ids as $id ) { if ( xrvgal_rebuild_poster( $id ) ) { $n++; } }
 	} else {
-		$val = ( 'xrv_watch_on' === $action ) ? '1' : '0';
-		foreach ( $ids as $id ) { update_post_meta( $id, '_xrv_watch_page', $val ); $n++; }
+		$val = ( 'xrvgal_watch_on' === $action ) ? '1' : '0';
+		foreach ( $ids as $id ) { update_post_meta( $id, '_xrvgal_watch_page', $val ); $n++; }
 	}
-	return add_query_arg( array( 'xrv_bulk' => $action, 'xrv_n' => $n ), $redirect );
+	return add_query_arg( array( 'xrvgal_bulk' => $action, 'xrvgal_n' => $n ), $redirect );
 }
 
 /* One-click "whole library" watch-page handler behind the Settings buttons (9d). */
-add_action( 'admin_post_xrv_watch_all', 'xrv_handle_watch_all' );
-function xrv_handle_watch_all() {
+add_action( 'admin_post_xrvgal_watch_all', 'xrvgal_handle_watch_all' );
+function xrvgal_handle_watch_all() {
 	if ( ! current_user_can( 'edit_others_posts' ) ) { wp_die( 'You do not have permission to do that.' ); }
-	check_admin_referer( 'xrv_watch_all' );
+	check_admin_referer( 'xrvgal_watch_all' );
 	$val = ( isset( $_POST['state'] ) && '1' === (string) $_POST['state'] ) ? '1' : '0';
 	$ids = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'any', 'posts_per_page' => -1, 'fields' => 'ids' ) );
-	foreach ( $ids as $id ) { update_post_meta( $id, '_xrv_watch_page', $val ); }
+	foreach ( $ids as $id ) { update_post_meta( $id, '_xrvgal_watch_page', $val ); }
 	wp_safe_redirect( add_query_arg(
-		array( 'post_type' => 'xroad_video', 'page' => 'xrv-settings', 'xrv_bulk' => ( '1' === $val ? 'xrv_watch_on' : 'xrv_watch_off' ), 'xrv_n' => count( $ids ) ),
+		array( 'post_type' => 'xroad_video', 'page' => 'xrvgal-settings', 'xrvgal_bulk' => ( '1' === $val ? 'xrvgal_watch_on' : 'xrvgal_watch_off' ), 'xrvgal_n' => count( $ids ) ),
 		admin_url( 'edit.php' )
 	) );
 	exit;
@@ -6630,64 +6822,64 @@ function xrv_handle_watch_all() {
 
 /* Re-pull a video's local poster from its provider, swap the pointer, drop the stale attachment. The
  * local-poster guarantee is XRV's privacy headline, so a "repair" control belongs in bulk. */
-function xrv_rebuild_poster( $id ) {
-	$vid = (string) get_post_meta( $id, '_xrv_video_id', true );
+function xrvgal_rebuild_poster( $id ) {
+	$vid = (string) get_post_meta( $id, '_xrvgal_video_id', true );
 	if ( '' === $vid ) { return false; }
-	$provider = (string) get_post_meta( $id, '_xrv_provider', true );
+	$provider = (string) get_post_meta( $id, '_xrvgal_provider', true );
 	if ( '' === $provider ) { $provider = 'youtube'; }
-	$short = '1' === (string) get_post_meta( $id, '_xrv_short', true );
-	$cands = ( $short && 'youtube' === $provider ) ? xrv_thumb_candidates( $vid, $provider, true ) : null;
-	$att   = xrv_sideload_thumbnail( $id, $vid, $provider, $cands );
+	$short = '1' === (string) get_post_meta( $id, '_xrvgal_short', true );
+	$cands = ( $short && 'youtube' === $provider ) ? xrvgal_thumb_candidates( $vid, $provider, true ) : null;
+	$att   = xrvgal_sideload_thumbnail( $id, $vid, $provider, $cands );
 	if ( is_wp_error( $att ) || ! $att ) { return false; }
-	$old = (int) get_post_meta( $id, '_xrv_local_thumb_id', true );
-	update_post_meta( $id, '_xrv_local_thumb_id', (int) $att );
+	$old = (int) get_post_meta( $id, '_xrvgal_local_thumb_id', true );
+	update_post_meta( $id, '_xrvgal_local_thumb_id', (int) $att );
 	set_post_thumbnail( $id, (int) $att );
 	// Replace the old plugin-generated poster only after the new one is in place, and only when it is this
 	// video's OWN image: never the site default, an imported/reused library image parented elsewhere, or
-	// an attachment another post still uses (2.11.0: xrv_attachment_is_exclusive).
-	if ( $old && $old !== (int) $att && xrv_attachment_is_exclusive( $old, $id ) ) { wp_delete_attachment( $old, true ); }
+	// an attachment another post still uses (2.11.0: xrvgal_attachment_is_exclusive).
+	if ( $old && $old !== (int) $att && xrvgal_attachment_is_exclusive( $old, $id ) ) { wp_delete_attachment( $old, true ); }
 	return true;
 }
 
 /* Success notice for both the list-table actions and the Settings buttons (scoped to XRV screens). */
-add_action( 'admin_notices', 'xrv_bulk_notice' );
-function xrv_bulk_notice() {
-	if ( empty( $_GET['xrv_bulk'] ) ) { return; } // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag, no state change
+add_action( 'admin_notices', 'xrvgal_bulk_notice' );
+function xrvgal_bulk_notice() {
+	if ( empty( $_GET['xrvgal_bulk'] ) ) { return; } // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag, no state change
 	$screen = get_current_screen();
 	if ( ! $screen || 'xroad_video' !== $screen->post_type ) { return; }
 	$labels = array(
-		'xrv_watch_off'       => 'Turned the watch page off for',
-		'xrv_watch_on'        => 'Turned the watch page on for',
-		'xrv_rebuild_posters' => 'Rebuilt local posters for',
+		'xrvgal_watch_off'       => 'Turned the watch page off for',
+		'xrvgal_watch_on'        => 'Turned the watch page on for',
+		'xrvgal_rebuild_posters' => 'Rebuilt local posters for',
 	);
-	$action = sanitize_key( wp_unslash( $_GET['xrv_bulk'] ) );
+	$action = sanitize_key( wp_unslash( $_GET['xrvgal_bulk'] ) );
 	if ( ! isset( $labels[ $action ] ) ) { return; }
-	$n = isset( $_GET['xrv_n'] ) ? max( 0, (int) $_GET['xrv_n'] ) : 0;
+	$n = isset( $_GET['xrvgal_n'] ) ? max( 0, (int) $_GET['xrvgal_n'] ) : 0;
 	printf( '<div class="notice notice-success is-dismissible"><p><strong>XRV:</strong> %s %d video%s.</p></div>',
 		esc_html( $labels[ $action ] ), (int) $n, 1 === $n ? '' : 's' );
 }
 
 /* At-a-glance "Watch page" column on the All Videos list, so the bulk state is visible without opening each. */
-add_filter( 'manage_xroad_video_posts_columns', 'xrv_admin_columns' );
-function xrv_admin_columns( $cols ) {
+add_filter( 'manage_xroad_video_posts_columns', 'xrvgal_admin_columns' );
+function xrvgal_admin_columns( $cols ) {
 	$out = array();
 	foreach ( $cols as $k => $v ) {
-		if ( 'date' === $k ) { $out['xrv_watch'] = 'Watch page'; }
+		if ( 'date' === $k ) { $out['xrvgal_watch'] = 'Watch page'; }
 		$out[ $k ] = $v;
 	}
-	if ( ! isset( $out['xrv_watch'] ) ) { $out['xrv_watch'] = 'Watch page'; } // fallback if a theme/plugin removed the Date column
+	if ( ! isset( $out['xrvgal_watch'] ) ) { $out['xrvgal_watch'] = 'Watch page'; } // fallback if a theme/plugin removed the Date column
 	return $out;
 }
-add_action( 'manage_xroad_video_posts_custom_column', 'xrv_admin_column', 10, 2 );
-function xrv_admin_column( $col, $id ) {
-	if ( 'xrv_watch' !== $col ) { return; }
-	$on = '0' !== (string) get_post_meta( $id, '_xrv_watch_page', true );
+add_action( 'manage_xroad_video_posts_custom_column', 'xrvgal_admin_column', 10, 2 );
+function xrvgal_admin_column( $col, $id ) {
+	if ( 'xrvgal_watch' !== $col ) { return; }
+	$on = '0' !== (string) get_post_meta( $id, '_xrvgal_watch_page', true );
 	echo $on
 		? '<span style="color:#1a9d57;font-weight:600">On</span>'
 		: '<span style="color:#8a8d91">Off</span>';
 	// 2.11.1: who serves the video's own address while a migration hands addresses over.
-	if ( '' !== (string) get_post_meta( $id, '_xrv_dedicated_url', true ) ) {
-		$st = xrv_address_state( $id );
+	if ( '' !== (string) get_post_meta( $id, '_xrvgal_dedicated_url', true ) ) {
+		$st = xrvgal_address_state( $id );
 		if ( 'old' === $st['state'] ) {
 			echo '<br><span style="color:#8a6a2a;font-size:12px">' . esc_html__( 'Old page serves its address (not handed over)', 'xrv-video-gallery' ) . '</span>';
 		} elseif ( 'redirect' === $st['state'] ) {
@@ -6700,16 +6892,16 @@ function xrv_admin_column( $col, $id ) {
  * 10. ADMIN BRANDING  (Crossroad attribution in the Plugins screen; admin-only)
  * ================================================================================================= */
 
-add_filter( 'plugin_row_meta', 'xrv_plugin_row_meta', 10, 2 );
-function xrv_plugin_row_meta( $links, $file ) {
+add_filter( 'plugin_row_meta', 'xrvgal_plugin_row_meta', 10, 2 );
+function xrvgal_plugin_row_meta( $links, $file ) {
 	if ( $file === plugin_basename( __FILE__ ) ) {
 		$links[] = '<a href="https://crossroad.us" target="_blank" rel="noopener">Crossroad Media</a>';
 	}
 	return $links;
 }
 
-add_action( 'after_plugin_row_' . plugin_basename( __FILE__ ), 'xrv_plugin_branding_row', 10, 0 );
-function xrv_plugin_branding_row() {
+add_action( 'after_plugin_row_' . plugin_basename( __FILE__ ), 'xrvgal_plugin_branding_row', 10, 0 );
+function xrvgal_plugin_branding_row() {
 	echo '<tr class="plugin-update-tr"><td colspan="4" class="plugin-update colspanchange" style="box-shadow:none;padding:0">'
 		. '<div style="margin:0;border-left:4px solid #342669;background:#f7f6fb;padding:8px 12px;font-size:12px;color:#414042">'
 		. '<strong style="color:#342669">Crossroad Media</strong> &nbsp;·&nbsp; Privacy-first, click-to-load video gallery &nbsp;·&nbsp; '
@@ -6721,14 +6913,14 @@ function xrv_plugin_branding_row() {
  * 11. UNINSTALL  (opt-in destructive cleanup)
  *     A static helper guarded by an option, so reinstalling never destroys curated content unexpectedly.
  *     By default uninstall removes only the plugin's bookkeeping options; it leaves the videos, terms, and
- *     sideloaded thumbnails in place. Set the 'xrv_delete_data_on_uninstall' option to a truthy value to
+ *     sideloaded thumbnails in place. Set the 'xrvgal_delete_data_on_uninstall' option to a truthy value to
  *     opt into full removal (CPT posts, taxonomy terms, and — only if also opted in — the thumbnails).
  * ================================================================================================= */
 
-register_uninstall_hook( __FILE__, 'xrv_uninstall_cleanup' );
-function xrv_uninstall_cleanup() {
-	$delete_data   = (bool) get_option( 'xrv_delete_data_on_uninstall', false );
-	$delete_thumbs = (bool) get_option( 'xrv_delete_thumbs_on_uninstall', false );
+register_uninstall_hook( __FILE__, 'xrvgal_uninstall_cleanup' );
+function xrvgal_uninstall_cleanup() {
+	$delete_data   = (bool) get_option( 'xrvgal_delete_data_on_uninstall', false );
+	$delete_thumbs = (bool) get_option( 'xrvgal_delete_thumbs_on_uninstall', false );
 
 	if ( $delete_data ) {
 		$posts = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'any', 'numberposts' => -1, 'fields' => 'ids' ) );
@@ -6736,14 +6928,25 @@ function xrv_uninstall_cleanup() {
 			if ( $delete_thumbs ) {
 				// Only the video's own poster: a shared image, or one parented elsewhere (a reused featured
 				// image from a migration), stays in the Media Library.
-				$tid = (int) get_post_meta( $pid, '_xrv_local_thumb_id', true );
-				if ( $tid && xrv_attachment_is_exclusive( $tid, $pid ) ) {
+				$tid = (int) get_post_meta( $pid, '_xrvgal_local_thumb_id', true );
+				if ( $tid && xrvgal_attachment_is_exclusive( $tid, $pid ) ) {
 					wp_delete_attachment( $tid, true );
 				}
 			}
 			wp_delete_post( $pid, true );
 		}
-		foreach ( array( 'xrv_series', 'xrv_audience', 'xrv_topic' ) as $tax ) {
+		// Collections too, and the originals a move from the xroad-videos folder left behind.
+		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery -- these post types aren't registered while the plugin is being deleted
+		$collections = $wpdb->get_col( "SELECT ID FROM {$wpdb->posts} WHERE post_type IN ('xrvgal_collection', 'xrv_collection')" );
+		foreach ( $collections as $pid ) {
+			wp_delete_post( (int) $pid, true );
+		}
+		foreach ( array( 'xrvgal_series', 'xrvgal_audience', 'xrvgal_topic', 'xrv_series', 'xrv_audience', 'xrv_topic' ) as $tax ) {
+			// The plugin is already inactive here, so its taxonomies are unknown to WordPress until registered.
+			if ( ! taxonomy_exists( $tax ) ) {
+				register_taxonomy( $tax, 'xroad_video' );
+			}
 			$terms = get_terms( array( 'taxonomy' => $tax, 'hide_empty' => false, 'fields' => 'ids' ) );
 			if ( ! is_wp_error( $terms ) ) {
 				foreach ( $terms as $tid ) {
@@ -6751,26 +6954,32 @@ function xrv_uninstall_cleanup() {
 				}
 			}
 		}
+		foreach ( array( 'settings', 'permalinks', 'yt_api_key', 'sync_last', 'adhoc_thumbs', 'version' ) as $name ) {
+			delete_option( 'xrv_' . $name );
+		}
+		delete_option( 'xrvgal_adopted' );
 	}
+	// Otherwise 'xrvgal_adopted' stays: a reinstall must not copy the old data over later edits a second time.
 
-	wp_clear_scheduled_hook( 'xrv_sync_event' );
+	wp_clear_scheduled_hook( 'xrvgal_sync_event' );
 
-	delete_option( 'xrv_version' );
-	delete_option( 'xrv_yt_api_key' );
-	delete_option( 'xrv_settings' );
-	delete_option( 'xrv_permalinks' );
-	delete_option( 'xrv_sync_last' );
-	delete_option( 'xrv_lock' );          // 2.11.0 shared write lock
-	delete_transient( 'xrv_sync_lock' );   // pre-2.11.0 sync lock
-	delete_option( 'xrv_delete_data_on_uninstall' );
-	delete_option( 'xrv_delete_thumbs_on_uninstall' );
+	delete_option( 'xrvgal_version' );
+	delete_option( 'xrvgal_adopting' );
+	delete_option( 'xrvgal_yt_api_key' );
+	delete_option( 'xrvgal_settings' );
+	delete_option( 'xrvgal_permalinks' );
+	delete_option( 'xrvgal_sync_last' );
+	delete_option( 'xrvgal_lock' );          // 2.11.0 shared write lock
+	delete_transient( 'xrvgal_sync_lock' );   // pre-2.11.0 sync lock
+	delete_option( 'xrvgal_delete_data_on_uninstall' );
+	delete_option( 'xrvgal_delete_thumbs_on_uninstall' );
 }
 
 /* =================================================================================================
  * 12. WP-CLI  (2.11.0)
  *     wp xrv import | rollback | collection set | apply | export. Every write command takes the shared
  *     library lock (owner = run id, heartbeat per record), supports --dry-run (per-field diffs, no
- *     writes) and keeps a JSON run log in wp-content/xrv-runs/ (rewritten atomically after each record)
+ *     writes) and keeps a JSON run log in wp-content/uploads/xrv-video-gallery/runs/ (rewritten atomically after each record)
  *     holding the before-image of every changed field, so `wp xrv rollback <log>` can undo the run.
  *     Chunked and resumable for hosts that drop idle SSH sessions (--max-seconds, --limit, --resume).
  *     Import never fetches a URL: no oEmbed, no API, no remote thumbnail. Run every command with the
@@ -6782,14 +6991,14 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12a. Small shared helpers ---- */
 
 	/** UTC timestamp for run logs. */
-	function xrv_cli_now() {
+	function xrvgal_cli_now() {
 		return gmdate( 'Y-m-d\TH:i:s\Z' );
 	}
 
 	/** Strip anything that could carry the YouTube API key before a log or manifest is written. */
-	function xrv_cli_scrub( $v, $key = null ) {
+	function xrvgal_cli_scrub( $v, $key = null ) {
 		if ( null === $key ) {
-			$key = (string) get_option( 'xrv_yt_api_key', '' );
+			$key = (string) get_option( 'xrvgal_yt_api_key', '' );
 		}
 		if ( is_array( $v ) ) {
 			$out = array();
@@ -6797,7 +7006,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				if ( is_string( $k ) && false !== stripos( $k, 'api_key' ) ) {
 					continue;
 				}
-				$out[ $k ] = xrv_cli_scrub( $item, $key );
+				$out[ $k ] = xrvgal_cli_scrub( $item, $key );
 			}
 			return $out;
 		}
@@ -6805,7 +7014,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** One value for a diff line: quoted, single-line, truncated. */
-	function xrv_cli_fmt( $v ) {
+	function xrvgal_cli_fmt( $v ) {
 		if ( null === $v ) {
 			return '(none)';
 		}
@@ -6825,21 +7034,21 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Print per-field diffs ({field, before, after}) under a record line; term IDs print as names. */
-	function xrv_cli_print_diffs( $diffs, $indent = '      ' ) {
+	function xrvgal_cli_print_diffs( $diffs, $indent = '      ' ) {
 		foreach ( (array) $diffs as $d ) {
 			$b = $d['before'];
 			$a = $d['after'];
 			if ( 0 === strpos( (string) $d['field'], 'terms.' ) ) {
 				$tax = substr( (string) $d['field'], 6 );
-				$b   = xrv_cli_term_label( $tax, $b );
-				$a   = xrv_cli_term_label( $tax, $a );
+				$b   = xrvgal_cli_term_label( $tax, $b );
+				$a   = xrvgal_cli_term_label( $tax, $a );
 			}
-			WP_CLI::log( $indent . $d['field'] . ': ' . xrv_cli_fmt( $b ) . ' -> ' . xrv_cli_fmt( $a ) );
+			WP_CLI::log( $indent . $d['field'] . ': ' . xrvgal_cli_fmt( $b ) . ' -> ' . xrvgal_cli_fmt( $a ) );
 		}
 	}
 
 	/** Term IDs as names for output; a dry-run placeholder "new:Name" prints as "Name (new)". */
-	function xrv_cli_term_label( $tax, $ids ) {
+	function xrvgal_cli_term_label( $tax, $ids ) {
 		if ( null === $ids ) {
 			return null;
 		}
@@ -6856,15 +7065,15 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Writes need a real administrator: capability-gated helpers and kses both key off the current user. */
-	function xrv_cli_require_admin() {
+	function xrvgal_cli_require_admin() {
 		if ( ! current_user_can( 'manage_options' ) ) {
 			WP_CLI::error( 'Run this command as an administrator: add the global flag --user=<admin-login>.' );
 		}
 	}
 
 	/** Take the shared library lock for this run, or print the holder and exit non-zero. */
-	function xrv_cli_lock( $run_id, $cmd ) {
-		$got = xrv_lock_acquire( $run_id, $cmd );
+	function xrvgal_cli_lock( $run_id, $cmd ) {
+		$got = xrvgal_lock_acquire( $run_id, $cmd );
 		if ( true !== $got ) {
 			$h = (array) $got;
 			WP_CLI::error( sprintf(
@@ -6876,37 +7085,37 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			) );
 		}
 		// Released on every exit path, including WP_CLI::error() and fatals.
-		register_shutdown_function( 'xrv_lock_release', (string) $run_id );
+		register_shutdown_function( 'xrvgal_lock_release', (string) $run_id );
 	}
 
 	/** True when $id looks like a YouTube video ID. */
-	function xrv_cli_valid_yt_id( $id ) {
+	function xrvgal_cli_valid_yt_id( $id ) {
 		return is_string( $id ) && 1 === preg_match( '/^[A-Za-z0-9_-]{11}$/', $id );
 	}
 
 	/** Parse "provider:id" (or a bare ID, meaning youtube). Returns array( provider, id ) or WP_Error. */
-	function xrv_cli_parse_ref( $ref ) {
+	function xrvgal_cli_parse_ref( $ref ) {
 		$ref = trim( (string) $ref );
 		$pos = strpos( $ref, ':' );
 		$provider = ( false === $pos ) ? 'youtube' : strtolower( trim( substr( $ref, 0, $pos ) ) );
 		$id       = ( false === $pos ) ? $ref : trim( substr( $ref, $pos + 1 ) );
 		if ( 'youtube' !== $provider ) {
-			return new WP_Error( 'xrv_provider', sprintf( '"%s": provider "%s" is not supported (youtube only in 2.11)', $ref, $provider ) );
+			return new WP_Error( 'xrvgal_provider', sprintf( '"%s": provider "%s" is not supported (youtube only in 2.11)', $ref, $provider ) );
 		}
-		if ( ! xrv_cli_valid_yt_id( $id ) ) {
-			return new WP_Error( 'xrv_id', sprintf( '"%s" is not a valid YouTube video ID', $ref ) );
+		if ( ! xrvgal_cli_valid_yt_id( $id ) ) {
+			return new WP_Error( 'xrvgal_id', sprintf( '"%s" is not a valid YouTube video ID', $ref ) );
 		}
 		return array( $provider, $id );
 	}
 
 	/**
 	 * Every xroad_video with this provider + ID, in ANY status (trash included), lowest ID first. A missing
-	 * _xrv_provider counts as youtube. IDs compare case-sensitively in PHP (MySQL collations do not).
+	 * _xrvgal_provider counts as youtube. IDs compare case-sensitively in PHP (MySQL collations do not).
 	 */
-	function xrv_cli_find_videos( $provider, $id ) {
+	function xrvgal_cli_find_videos( $provider, $id ) {
 		global $wpdb;
 		$rows = $wpdb->get_results( $wpdb->prepare(
-			"SELECT p.ID, m.meta_value AS vid, pr.meta_value AS prov FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_xrv_video_id' LEFT JOIN {$wpdb->postmeta} pr ON pr.post_id = p.ID AND pr.meta_key = '_xrv_provider' WHERE p.post_type = 'xroad_video' AND m.meta_value = %s ORDER BY p.ID ASC",
+			"SELECT p.ID, m.meta_value AS vid, pr.meta_value AS prov FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_xrvgal_video_id' LEFT JOIN {$wpdb->postmeta} pr ON pr.post_id = p.ID AND pr.meta_key = '_xrvgal_provider' WHERE p.post_type = 'xroad_video' AND m.meta_value = %s ORDER BY p.ID ASC",
 			(string) $id
 		) );
 		$out = array();
@@ -6920,32 +7129,32 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** "provider:id" for a video post ('' when it has no video ID). */
-	function xrv_cli_video_ref( $post_id ) {
-		$id = (string) get_post_meta( $post_id, '_xrv_video_id', true );
+	function xrvgal_cli_video_ref( $post_id ) {
+		$id = (string) get_post_meta( $post_id, '_xrvgal_video_id', true );
 		if ( '' === $id ) {
 			return '';
 		}
-		$prov = (string) get_post_meta( $post_id, '_xrv_provider', true );
+		$prov = (string) get_post_meta( $post_id, '_xrvgal_provider', true );
 		return ( '' === $prov ? 'youtube' : $prov ) . ':' . $id;
 	}
 
 	/** The URL a video with this slug has (or would have) under the given single base: home + front + base + slug.
 	 * 2.15.0: $use_front overrides the stored front switch, for a planned change. */
-	function xrv_cli_video_url( $slug, $base = null, $use_front = null ) {
+	function xrvgal_cli_video_url( $slug, $base = null, $use_front = null ) {
 		if ( null === $base ) {
-			$pl   = xrv_permalinks();
+			$pl   = xrvgal_permalinks();
 			$base = $pl['single'];
 		}
 		if ( '' === (string) get_option( 'permalink_structure' ) ) {
 			return add_query_arg( 'xroad_video', $slug, home_url( '/' ) );
 		}
-		$front = xrv_video_front( $use_front );
+		$front = xrvgal_video_front( $use_front );
 		$path  = trim( ( '' !== $front ? $front . '/' : '' ) . $base . '/' . $slug, '/' );
 		return home_url( user_trailingslashit( '/' . $path ) );
 	}
 
 	/** A dedicated URL from a file: '/path' resolves against home_url(), absolute http(s) is kept, else WP_Error. */
-	function xrv_cli_resolve_url( $raw ) {
+	function xrvgal_cli_resolve_url( $raw ) {
 		$raw = trim( (string) $raw );
 		if ( '' === $raw ) {
 			return '';
@@ -6955,14 +7164,14 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		} elseif ( preg_match( '#^https?://[^/\s]+#i', $raw ) ) {
 			$url = $raw;
 		} else {
-			return new WP_Error( 'xrv_url', sprintf( 'dedicated_url "%s" must be site-relative ("/path/") or an absolute http(s) URL', $raw ) );
+			return new WP_Error( 'xrvgal_url', sprintf( 'dedicated_url "%s" must be site-relative ("/path/") or an absolute http(s) URL', $raw ) );
 		}
 		$clean = esc_url_raw( $url, array( 'http', 'https' ) );
-		return '' === $clean ? new WP_Error( 'xrv_url', sprintf( 'dedicated_url "%s" is not a valid URL', $raw ) ) : $clean;
+		return '' === $clean ? new WP_Error( 'xrvgal_url', sprintf( 'dedicated_url "%s" is not a valid URL', $raw ) ) : $clean;
 	}
 
 	/** An on-site absolute URL back to its site-relative form (export); off-site URLs are returned unchanged. */
-	function xrv_cli_relative_url( $url ) {
+	function xrvgal_cli_relative_url( $url ) {
 		$url  = (string) $url;
 		$home = untrailingslashit( home_url() );
 		if ( '' !== $url && 0 === strpos( $url, $home . '/' ) ) {
@@ -6972,14 +7181,15 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/* ---- 12b. Run log: one JSON file per run, rewritten atomically (temp file + rename) ---- */
-	class XRV_CLI_Log {
+	class XRVGAL_CLI_Log {
 		public $path = '';
 		public $data = array();
 		private $pos = array(); // record ref => position in data['records']
 
 		/** The default log directory, created with an index.php and a deny-all .htaccess. */
 		public static function default_dir() {
-			$dir = trailingslashit( WP_CONTENT_DIR ) . 'xrv-runs';
+			$up  = wp_upload_dir( null, false );
+			$dir = trailingslashit( $up['basedir'] ) . 'xrv-video-gallery/runs';
 			if ( ! is_dir( $dir ) && ! wp_mkdir_p( $dir ) ) {
 				WP_CLI::error( 'Cannot create the run-log directory ' . $dir );
 			}
@@ -6992,7 +7202,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			return $dir;
 		}
 
-		/** A fresh run id: 16 random hex characters (also the lock owner and the _xrv_run_id stamp). */
+		/** A fresh run id: 16 random hex characters (also the lock owner and the _xrvgal_run_id stamp). */
 		public static function new_id() {
 			return bin2hex( random_bytes( 8 ) );
 		}
@@ -7018,10 +7228,10 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				'command'        => $command,
 				'args'           => array( 'positional' => array_values( (array) $args ), 'assoc' => (array) $assoc ),
 				'home_url'       => home_url(),
-				'plugin_version' => defined( 'XRV_VERSION' ) ? XRV_VERSION : '',
+				'plugin_version' => defined( 'XRVGAL_VERSION' ) ? XRVGAL_VERSION : '',
 				'user'           => wp_get_current_user()->user_login,
 				'dry_run'        => (bool) $dry_run,
-				'started'        => xrv_cli_now(),
+				'started'        => xrvgal_cli_now(),
 				'finished'       => null,
 				'state'          => 'running',
 				'records'        => array(),
@@ -7036,7 +7246,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( ! is_file( $path ) || ! is_readable( $path ) ) {
 				WP_CLI::error( 'Run log not found: ' . $path );
 			}
-			$data = json_decode( (string) file_get_contents( $path ), true );
+			$raw  = (string) file_get_contents( $path );
+			if ( preg_match( '/"(?:meta\._xrvc?_|terms\.xrv_)/', $raw ) ) {
+				WP_CLI::error( 'This log was written by XRV 2.16.0 or earlier. Its field names and term IDs belong to that edition, so use it to resume or roll back: ' . $path );
+			}
+			$data = json_decode( $raw, true );
 			if ( ! is_array( $data ) || empty( $data['kind'] ) || empty( $data['run_id'] ) ) {
 				WP_CLI::error( 'Not an XRV run log: ' . $path );
 			}
@@ -7075,13 +7289,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		public function finish( $state, $extra = array() ) {
 			$this->data          = array_merge( $this->data, (array) $extra );
 			$this->data['state'] = $state;
-			$this->data['finished'] = xrv_cli_now();
+			$this->data['finished'] = xrvgal_cli_now();
 			$this->save();
 		}
 
 		/** Atomic rewrite: encode (API key scrubbed), write a temp file beside the log, rename over it. */
 		public function save() {
-			$json = wp_json_encode( xrv_cli_scrub( $this->data ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
+			$json = wp_json_encode( xrvgal_cli_scrub( $this->data ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
 			if ( false === $json ) {
 				WP_CLI::error( 'Could not encode the run log ' . $this->path );
 			}
@@ -7102,7 +7316,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12c. Field images. A field is "post.<column>", "meta.<key>" (null = absent) or "terms.<taxonomy>"
 	 *      (sorted term IDs). Diffs, before-images, post-apply images and restores all use these keys. ---- */
 
-	function xrv_cli_field_get( $post_id, $field ) {
+	function xrvgal_cli_field_get( $post_id, $field ) {
 		$parts = explode( '.', (string) $field, 2 );
 		$name  = isset( $parts[1] ) ? $parts[1] : '';
 		if ( 'post' === $parts[0] ) {
@@ -7129,7 +7343,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Field values equal? Arrays compare as sorted lists; null (absent) only equals null. */
-	function xrv_cli_same( $a, $b ) {
+	function xrvgal_cli_same( $a, $b ) {
 		if ( is_array( $a ) || is_array( $b ) ) {
 			$a = array_map( 'strval', (array) $a );
 			$b = array_map( 'strval', (array) $b );
@@ -7143,9 +7357,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		return (string) $a === (string) $b;
 	}
 
-	/** Field-aware equality: _xrv_published_at compares as a UTC instant (a zone-less value counts as UTC). */
-	function xrv_cli_same_field( $field, $a, $b ) {
-		if ( 'meta._xrv_published_at' === $field && is_string( $a ) && is_string( $b ) && '' !== $a && '' !== $b ) {
+	/** Field-aware equality: _xrvgal_published_at compares as a UTC instant (a zone-less value counts as UTC). */
+	function xrvgal_cli_same_field( $field, $a, $b ) {
+		if ( 'meta._xrvgal_published_at' === $field && is_string( $a ) && is_string( $b ) && '' !== $a && '' !== $b ) {
 			$zone = '/(Z|[+-]\d{2}:?\d{2})$/i';
 			$ta   = strtotime( preg_match( $zone, $a ) ? $a : $a . ' UTC' );
 			$tb   = strtotime( preg_match( $zone, $b ) ? $b : $b . ' UTC' );
@@ -7153,7 +7367,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				return $ta === $tb;
 			}
 		}
-		return xrv_cli_same( $a, $b );
+		return xrvgal_cli_same( $a, $b );
 	}
 
 	/**
@@ -7161,11 +7375,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	 * after}, the before-image of every changed field, and the set to write. post_date and post_date_gmt
 	 * always travel together so a restore is exact.
 	 */
-	function xrv_cli_diff( $post_id, $desired ) {
+	function xrvgal_cli_diff( $post_id, $desired ) {
 		$res = array( 'diffs' => array(), 'before' => array(), 'set' => array() );
 		foreach ( (array) $desired as $f => $v ) {
-			$cur = $post_id ? xrv_cli_field_get( $post_id, $f ) : null;
-			if ( ! xrv_cli_same_field( $f, $cur, $v ) ) {
+			$cur = $post_id ? xrvgal_cli_field_get( $post_id, $f ) : null;
+			if ( ! xrvgal_cli_same_field( $f, $cur, $v ) ) {
 				$res['diffs'][]      = array( 'field' => $f, 'before' => $cur, 'after' => $v );
 				$res['before'][ $f ] = $cur;
 				$res['set'][ $f ]    = $v;
@@ -7175,14 +7389,14 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		foreach ( $pairs as $one => $other ) {
 			if ( array_key_exists( $one, $res['set'] ) && ! array_key_exists( $other, $res['set'] ) && array_key_exists( $other, $desired ) ) {
 				$res['set'][ $other ]    = $desired[ $other ];
-				$res['before'][ $other ] = $post_id ? xrv_cli_field_get( $post_id, $other ) : null;
+				$res['before'][ $other ] = $post_id ? xrvgal_cli_field_get( $post_id, $other ) : null;
 			}
 		}
 		return $res;
 	}
 
 	/** Write fields to a post: post columns in one wp_update_post, then meta, then terms. Returns error strings. */
-	function xrv_cli_fields_set( $post_id, $fields ) {
+	function xrvgal_cli_fields_set( $post_id, $fields ) {
 		$errors = array();
 		$post   = array();
 		$meta   = array();
@@ -7235,7 +7449,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Read a JSON file into an array, or exit with a clear error. */
-	function xrv_cli_read_json( $path, $what ) {
+	function xrvgal_cli_read_json( $path, $what ) {
 		if ( ! is_file( $path ) || ! is_readable( $path ) ) {
 			WP_CLI::error( sprintf( '%s not found or not readable: %s', $what, $path ) );
 		}
@@ -7256,7 +7470,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	 * watch_page ('0'|'1'), dedicated_url ('' = remove), description, upload, published_at (UTC), duration,
 	 * is_short, poster_id, poster_path, terms (taxonomy => names, [] = clear).
 	 */
-	function xrv_cli_validate_record( $rec, $base_dir = '' ) {
+	function xrvgal_cli_validate_record( $rec, $base_dir = '' ) {
 		$e = array();
 		$w = array();
 		$v = array();
@@ -7279,9 +7493,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		$v['id'] = $str( 'id' );
 		if ( '' === $v['id'] && '' !== $str( 'url' ) ) {
-			$v['id'] = (string) xrv_extract_video_id( $str( 'url' ), 'youtube' );
+			$v['id'] = (string) xrvgal_extract_video_id( $str( 'url' ), 'youtube' );
 		}
-		if ( 'youtube' === $v['provider'] && ! xrv_cli_valid_yt_id( $v['id'] ) ) {
+		if ( 'youtube' === $v['provider'] && ! xrvgal_cli_valid_yt_id( $v['id'] ) ) {
 			$e[] = '' === $v['id'] ? 'id is missing' : sprintf( 'id "%s" is not a valid YouTube video ID', $v['id'] );
 		}
 		if ( '' !== $str( 'title' ) ) {
@@ -7311,13 +7525,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 		}
 		if ( array_key_exists( 'watch_page', $rec ) ) {
-			$wp = xrv_norm_watch_page( is_array( $rec['watch_page'] ) ? null : $rec['watch_page'] );
+			$wp = xrvgal_norm_watch_page( is_array( $rec['watch_page'] ) ? null : $rec['watch_page'] );
 			if ( '' !== $wp ) {
 				$v['watch_page'] = $wp;
 			}
 		}
 		if ( array_key_exists( 'dedicated_url', $rec ) ) {
-			$u = is_scalar( $rec['dedicated_url'] ) || null === $rec['dedicated_url'] ? xrv_cli_resolve_url( (string) $rec['dedicated_url'] ) : new WP_Error( 'xrv_url', 'dedicated_url must be a string' );
+			$u = is_scalar( $rec['dedicated_url'] ) || null === $rec['dedicated_url'] ? xrvgal_cli_resolve_url( (string) $rec['dedicated_url'] ) : new WP_Error( 'xrvgal_url', 'dedicated_url must be a string' );
 			if ( is_wp_error( $u ) ) {
 				$e[] = $u->get_error_message();
 			} else {
@@ -7330,16 +7544,16 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		if ( '' !== $desc_key ) {
 			if ( is_scalar( $rec[ $desc_key ] ) || null === $rec[ $desc_key ] ) {
-				$v['description'] = xrv_sanitize_multiline( (string) $rec[ $desc_key ] );
+				$v['description'] = xrvgal_sanitize_multiline( (string) $rec[ $desc_key ] );
 			} else {
 				$e[] = $desc_key . ' must be a string';
 			}
 		}
 		if ( array_key_exists( 'speakers', $rec ) ) { // 2.13.0
 			if ( is_scalar( $rec['speakers'] ) || null === $rec['speakers'] ) {
-				$v['speakers'] = xrv_clean_speakers( (string) $rec['speakers'] );
+				$v['speakers'] = xrvgal_clean_speakers( (string) $rec['speakers'] );
 			} elseif ( is_array( $rec['speakers'] ) ) {
-				$v['speakers'] = xrv_clean_speakers( implode( ', ', array_filter( $rec['speakers'], 'is_scalar' ) ) );
+				$v['speakers'] = xrvgal_clean_speakers( implode( ', ', array_filter( $rec['speakers'], 'is_scalar' ) ) );
 			} else {
 				$e[] = 'speakers must be a string or a list of names';
 			}
@@ -7371,15 +7585,15 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 		}
 		if ( array_key_exists( 'is_short', $rec ) && null !== $rec['is_short'] ) {
-			$v['is_short'] = ! xrv_is_off( $rec['is_short'] );
+			$v['is_short'] = ! xrvgal_is_off( $rec['is_short'] );
 		}
-		$v = xrv_cli_validate_poster( $rec, $base_dir, $v, $e );
-		$v = xrv_cli_validate_terms( $rec, $v, $e, $w );
+		$v = xrvgal_cli_validate_poster( $rec, $base_dir, $v, $e );
+		$v = xrvgal_cli_validate_terms( $rec, $v, $e, $w );
 		return array( 'errors' => $e, 'warnings' => $w, 'v' => $v );
 	}
 
 	/** Poster: poster_id = an existing image attachment whose file exists; poster_path = a LOCAL image file. */
-	function xrv_cli_validate_poster( $rec, $base_dir, $v, &$e ) {
+	function xrvgal_cli_validate_poster( $rec, $base_dir, $v, &$e ) {
 		$has_id   = isset( $rec['poster_id'] ) && '' !== $rec['poster_id'] && 0 !== $rec['poster_id'] && '0' !== $rec['poster_id'];
 		$has_path = isset( $rec['poster_path'] ) && '' !== $rec['poster_path'];
 		if ( $has_id && $has_path ) {
@@ -7424,17 +7638,23 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		return $v;
 	}
 
-	/** Terms by NAME per taxonomy: {"terms":{"xrv_series":[..]}} (or series/audience/topic keys inside terms, or legacy top-level keys). */
-	function xrv_cli_validate_terms( $rec, $v, &$e, &$w ) {
-		$map   = array( 'xrv_series' => 'series', 'xrv_audience' => 'audience', 'xrv_topic' => 'topic' );
+	/** Terms by NAME per taxonomy: {"terms":{"xrvgal_series":[..]}} (or series/audience/topic keys inside terms, or legacy top-level keys). */
+	function xrvgal_cli_validate_terms( $rec, $v, &$e, &$w ) {
+		$map   = array( 'xrvgal_series' => 'series', 'xrvgal_audience' => 'audience', 'xrvgal_topic' => 'topic' );
 		$terms = array();
 		$in    = array();
 		if ( array_key_exists( 'terms', $rec ) && null !== $rec['terms'] ) {
 			if ( ! is_array( $rec['terms'] ) ) {
-				$e[] = 'terms must be an object like {"xrv_series":["Name"]}';
+				$e[] = 'terms must be an object like {"xrvgal_series":["Name"]}';
 				return $v;
 			}
 			$in = $rec['terms'];
+			foreach ( $map as $tax => $short ) { // files made for 2.16.0 and earlier name them xrv_series and so on
+				if ( array_key_exists( 'xrv_' . $short, $in ) && ! array_key_exists( $tax, $in ) ) {
+					$in[ $tax ] = $in[ 'xrv_' . $short ];
+					unset( $in[ 'xrv_' . $short ] );
+				}
+			}
 			foreach ( array_keys( $in ) as $k ) {
 				if ( ! isset( $map[ $k ] ) && ! in_array( $k, $map, true ) ) {
 					$w[] = sprintf( 'unknown taxonomy "%s" in terms ignored', $k );
@@ -7459,7 +7679,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$e[] = sprintf( '%s must be a list of term names', $tax );
 				continue;
 			}
-			$terms[ $tax ] = xrv_import_term_list( null === $src ? array() : $src );
+			$terms[ $tax ] = xrvgal_import_term_list( null === $src ? array() : $src );
 		}
 		if ( $terms ) {
 			$v['terms'] = $terms;
@@ -7468,7 +7688,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** The xroad_video (other than $exclude) that already owns $slug, in any status (a trashed post keeps "slug__trashed"). */
-	function xrv_cli_slug_owner( $slug, $exclude = 0 ) {
+	function xrvgal_cli_slug_owner( $slug, $exclude = 0 ) {
 		global $wpdb;
 		return (int) $wpdb->get_var( $wpdb->prepare(
 			"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'xroad_video' AND post_name IN (%s, %s) AND ID <> %d ORDER BY ID ASC LIMIT 1",
@@ -7479,10 +7699,10 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Warnings for other content at the URL this video will have: url_to_postid(), same-slug published posts and terms. */
-	function xrv_cli_path_warnings( $slug, $video_id ) {
+	function xrvgal_cli_path_warnings( $slug, $video_id ) {
 		global $wpdb;
 		$w   = array();
-		$url = xrv_cli_video_url( $slug );
+		$url = xrvgal_cli_video_url( $slug );
 		$hit = (int) url_to_postid( $url );
 		if ( $hit && $hit !== (int) $video_id ) {
 			$w[] = sprintf( '%s already resolves to %s %d', $url, get_post_type( $hit ), $hit );
@@ -7504,13 +7724,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Import a LOCAL image into the Media Library, parented to the video (copy to a temp file first). */
-	function xrv_cli_sideload( $post_id, $path, $title ) {
+	function xrvgal_cli_sideload( $post_id, $path, $title ) {
 		require_once ABSPATH . 'wp-admin/includes/file.php';
 		require_once ABSPATH . 'wp-admin/includes/media.php';
 		require_once ABSPATH . 'wp-admin/includes/image.php';
 		$tmp = wp_tempnam( basename( $path ) );
 		if ( ! $tmp || ! @copy( $path, $tmp ) ) { // phpcs:ignore WordPress.PHP.NoSilencedErrors
-			return new WP_Error( 'xrv_copy', 'could not copy poster_path to a temp file' );
+			return new WP_Error( 'xrvgal_copy', 'could not copy poster_path to a temp file' );
 		}
 		$att = media_handle_sideload( array( 'name' => basename( $path ), 'tmp_name' => $tmp ), (int) $post_id, $title );
 		if ( is_wp_error( $att ) ) {
@@ -7519,13 +7739,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		if ( ! wp_attachment_is_image( $att ) ) {
 			wp_delete_attachment( $att, true );
-			return new WP_Error( 'xrv_not_image', 'poster_path did not import as an image' );
+			return new WP_Error( 'xrvgal_not_image', 'poster_path did not import as an image' );
 		}
 		return (int) $att;
 	}
 
 	/** Term names to IDs for one taxonomy. Missing names become "new:Name" placeholders (created at write time). */
-	function xrv_cli_term_ids( $tax, $names ) {
+	function xrvgal_cli_term_ids( $tax, $names ) {
 		$ids = array();
 		foreach ( (array) $names as $name ) {
 			$t     = get_term_by( 'name', $name, $tax );
@@ -7546,9 +7766,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	 * dry run), message, post_id, created_status, before / after (every changed field), diffs (dry run),
 	 * attachments {sideloaded, reused}, terms_created, warnings.
 	 */
-	function xrv_import_record( $rec, $ctx = array() ) {
+	function xrvgal_import_record( $rec, $ctx = array() ) {
 		$ctx = wp_parse_args( $ctx, array( 'dry_run' => false, 'status' => 'draft', 'on_existing' => 'skip', 'run_id' => '', 'base_dir' => '', 'dupes' => array(), 'file_slugs' => array(), 'intent' => null ) );
-		$val = xrv_cli_validate_record( $rec, $ctx['base_dir'] );
+		$val = xrvgal_cli_validate_record( $rec, $ctx['base_dir'] );
 		$v   = $val['v'];
 		$key = $v['provider'] . ':' . $v['id'];
 		$err = $val['errors'];
@@ -7561,7 +7781,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			return $out;
 		}
 
-		$found = xrv_cli_find_videos( $v['provider'], $v['id'] );
+		$found = xrvgal_cli_find_videos( $v['provider'], $v['id'] );
 		$pid   = $found ? (int) $found[0] : 0;
 		if ( count( $found ) > 1 ) {
 			$out['warnings'][] = sprintf( '%d videos share this ID (%s); using post %d', count( $found ), implode( ', ', $found ), $pid );
@@ -7576,13 +7796,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		// Slug: explicit, or (create only) from the title. Unique among xroad_video in every status and in the file.
 		$slug = isset( $v['slug'] ) ? $v['slug'] : ( $pid ? '' : sanitize_title( isset( $v['title'] ) ? $v['title'] : $v['id'] ) );
 		if ( '' !== $slug ) {
-			$owner = xrv_cli_slug_owner( $slug, $pid );
+			$owner = xrvgal_cli_slug_owner( $slug, $pid );
 			if ( $owner ) {
-				$err[] = sprintf( 'slug "%s" is already used by video %d (%s, %s)', $slug, $owner, get_post_status( $owner ), xrv_cli_video_ref( $owner ) );
+				$err[] = sprintf( 'slug "%s" is already used by video %d (%s, %s)', $slug, $owner, get_post_status( $owner ), xrvgal_cli_video_ref( $owner ) );
 			} elseif ( ! empty( $ctx['file_slugs'][ $slug ] ) && $ctx['file_slugs'][ $slug ] > 1 ) {
 				$err[] = sprintf( 'slug "%s" is used by %d records in this file', $slug, (int) $ctx['file_slugs'][ $slug ] );
 			} else {
-				$out['warnings'] = array_merge( $out['warnings'], xrv_cli_path_warnings( $slug, $pid ) );
+				$out['warnings'] = array_merge( $out['warnings'], xrvgal_cli_path_warnings( $slug, $pid ) );
 			}
 		}
 		if ( isset( $v['post_date'] ) && $pid && 'publish' === get_post_status( $pid ) && strtotime( get_gmt_from_date( $v['post_date'] ) . ' UTC' ) > time() ) {
@@ -7615,44 +7835,44 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		if ( ! $pid || isset( $v['is_short'] ) ) {
 			$short = ! empty( $v['is_short'] );
-			$d['meta._xrv_source_url'] = xrv_youtube_source_url( $v['id'], $short );
-			$d['meta._xrv_short']      = $short ? '1' : null;
+			$d['meta._xrvgal_source_url'] = xrvgal_youtube_source_url( $v['id'], $short );
+			$d['meta._xrvgal_short']      = $short ? '1' : null;
 		}
-		$meta_map = array( 'duration' => '_xrv_duration_iso', 'upload' => '_xrv_upload_date', 'description' => '_xrv_description', 'published_at' => '_xrv_published_at' );
+		$meta_map = array( 'duration' => '_xrvgal_duration_iso', 'upload' => '_xrvgal_upload_date', 'description' => '_xrvgal_description', 'published_at' => '_xrvgal_published_at' );
 		foreach ( $meta_map as $f => $mk ) {
 			if ( isset( $v[ $f ] ) ) {
 				$d[ 'meta.' . $mk ] = $v[ $f ];
 			}
 		}
 		if ( isset( $v['speakers'] ) ) { // 2.13.0: "" clears
-			$d['meta._xrv_speakers'] = '' === $v['speakers'] ? null : $v['speakers'];
+			$d['meta._xrvgal_speakers'] = '' === $v['speakers'] ? null : $v['speakers'];
 		}
-		if ( isset( $v['watch_page'] ) && ! ( '1' === $v['watch_page'] && $pid && null === xrv_cli_field_get( $pid, 'meta._xrv_watch_page' ) ) ) {
-			$d['meta._xrv_watch_page'] = $v['watch_page']; // absent already means "on": no write for an explicit '1'
+		if ( isset( $v['watch_page'] ) && ! ( '1' === $v['watch_page'] && $pid && null === xrvgal_cli_field_get( $pid, 'meta._xrvgal_watch_page' ) ) ) {
+			$d['meta._xrvgal_watch_page'] = $v['watch_page']; // absent already means "on": no write for an explicit '1'
 		}
 		if ( array_key_exists( 'dedicated_url', $v ) ) {
-			$d['meta._xrv_dedicated_url'] = '' === $v['dedicated_url'] ? null : $v['dedicated_url'];
-			if ( '' !== $v['dedicated_url'] && '' !== $slug && untrailingslashit( $v['dedicated_url'] ) === untrailingslashit( xrv_cli_video_url( $slug ) ) ) {
+			$d['meta._xrvgal_dedicated_url'] = '' === $v['dedicated_url'] ? null : $v['dedicated_url'];
+			if ( '' !== $v['dedicated_url'] && '' !== $slug && untrailingslashit( $v['dedicated_url'] ) === untrailingslashit( xrvgal_cli_video_url( $slug ) ) ) {
 				$out['warnings'][] = 'dedicated_url equals the video\'s own URL: the page that lives there keeps serving it until `wp xrv handover` hands it to XRV';
 			}
 		}
 		if ( isset( $v['poster_id'] ) ) {
-			$d['meta._xrv_local_thumb_id'] = (string) $v['poster_id'];
+			$d['meta._xrvgal_local_thumb_id'] = (string) $v['poster_id'];
 			$d['meta._thumbnail_id']       = (string) $v['poster_id'];
 		}
 		foreach ( isset( $v['terms'] ) ? $v['terms'] : array() as $tax => $names ) {
-			$d[ 'terms.' . $tax ] = xrv_cli_term_ids( $tax, $names );
+			$d[ 'terms.' . $tax ] = xrvgal_cli_term_ids( $tax, $names );
 		}
-		return xrv_cli_import_write( $pid, $v, $d, $slug, $out, $ctx );
+		return xrvgal_cli_import_write( $pid, $v, $d, $slug, $out, $ctx );
 	}
 
-	/** Second half of xrv_import_record(): diff, then the dry-run report or the actual insert / update. */
-	function xrv_cli_import_write( $pid, $v, $d, $slug, $out, $ctx ) {
+	/** Second half of xrvgal_import_record(): diff, then the dry-run report or the actual insert / update. */
+	function xrvgal_cli_import_write( $pid, $v, $d, $slug, $out, $ctx ) {
 		$created  = ! $pid;
-		$diff     = xrv_cli_diff( $pid, $d );
+		$diff     = xrvgal_cli_diff( $pid, $d );
 		$sideload = '';
 		if ( isset( $v['poster_path'] ) ) {
-			$cur = $pid ? (int) get_post_meta( $pid, '_xrv_local_thumb_id', true ) : 0;
+			$cur = $pid ? (int) get_post_meta( $pid, '_xrvgal_local_thumb_id', true ) : 0;
 			if ( $cur && get_post( $cur ) ) {
 				$out['warnings'][] = sprintf( 'poster_path ignored: the video already has poster %d', $cur );
 			} else {
@@ -7677,9 +7897,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		$set = $diff['set'];
 		if ( $sideload && $pid ) { // the poster meta changes too: keep its before-image
-			foreach ( array( 'meta._xrv_local_thumb_id', 'meta._thumbnail_id' ) as $f ) {
+			foreach ( array( 'meta._xrvgal_local_thumb_id', 'meta._thumbnail_id' ) as $f ) {
 				if ( ! array_key_exists( $f, $diff['before'] ) ) {
-					$diff['before'][ $f ] = xrv_cli_field_get( $pid, $f );
+					$diff['before'][ $f ] = xrvgal_cli_field_get( $pid, $f );
 				}
 			}
 		}
@@ -7693,7 +7913,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				'post_title'  => $d['post.post_title'],
 				'post_name'   => $slug,
 				'menu_order'  => $d['post.menu_order'],
-				'meta_input'  => array( '_xrv_run_id' => $ctx['run_id'], '_xrv_provider' => $v['provider'], '_xrv_video_id' => $v['id'] ),
+				'meta_input'  => array( '_xrvgal_run_id' => $ctx['run_id'], '_xrvgal_provider' => $v['provider'], '_xrvgal_video_id' => $v['id'] ),
 			);
 			if ( isset( $d['post.post_date'] ) ) {
 				$arr['post_date']     = $d['post.post_date'];
@@ -7743,21 +7963,21 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 			$set[ $f ] = $ids;
 		}
-		$short = array_key_exists( 'meta._xrv_short', $set ) && '1' === $set['meta._xrv_short'];
+		$short = array_key_exists( 'meta._xrvgal_short', $set ) && '1' === $set['meta._xrvgal_short'];
 		if ( $short ) {
-			unset( $set['meta._xrv_short'], $set['meta._xrv_source_url'] );
+			unset( $set['meta._xrvgal_short'], $set['meta._xrvgal_source_url'] );
 		}
-		$errs = xrv_cli_fields_set( $pid, $set );
+		$errs = xrvgal_cli_fields_set( $pid, $set );
 		if ( $short ) {
-			xrv_mark_short( $pid, $v['id'] );
+			xrvgal_mark_short( $pid, $v['id'] );
 		}
 		if ( $sideload ) {
-			$att = xrv_cli_sideload( $pid, $sideload, isset( $v['title'] ) ? $v['title'] : get_the_title( $pid ) );
+			$att = xrvgal_cli_sideload( $pid, $sideload, isset( $v['title'] ) ? $v['title'] : get_the_title( $pid ) );
 			if ( is_wp_error( $att ) ) {
 				$errs[] = 'poster_path: ' . $att->get_error_message();
 			} else {
 				$out['attachments']['sideloaded'][] = $att;
-				update_post_meta( $pid, '_xrv_local_thumb_id', $att );
+				update_post_meta( $pid, '_xrvgal_local_thumb_id', $att );
 				set_post_thumbnail( $pid, $att );
 			}
 		}
@@ -7769,7 +7989,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		} else {
 			$after = array();
 			foreach ( array_keys( $diff['before'] ) as $f ) {
-				$after[ $f ] = xrv_cli_field_get( $pid, $f );
+				$after[ $f ] = xrvgal_cli_field_get( $pid, $f );
 			}
 			$out['status']  = 'updated';
 			$out['before']  = $diff['before'];
@@ -7782,7 +8002,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12f. Import run: pre-pass, chunked loop, resume, summary ---- */
 
 	/** Count ids ("provider:id") and explicit slugs across the whole file, so every duplicate errors before any write. */
-	function xrv_cli_import_prepass( $records ) {
+	function xrvgal_cli_import_prepass( $records ) {
 		$ids   = array();
 		$slugs = array();
 		foreach ( $records as $r ) {
@@ -7792,7 +8012,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$p = ( isset( $r['provider'] ) && is_scalar( $r['provider'] ) && '' !== trim( (string) $r['provider'] ) ) ? strtolower( trim( (string) $r['provider'] ) ) : 'youtube';
 			$i = ( isset( $r['id'] ) && is_scalar( $r['id'] ) ) ? trim( (string) $r['id'] ) : '';
 			if ( '' === $i && ! empty( $r['url'] ) && is_string( $r['url'] ) ) {
-				$i = (string) xrv_extract_video_id( $r['url'], 'youtube' );
+				$i = (string) xrvgal_extract_video_id( $r['url'], 'youtube' );
 			}
 			if ( '' !== $i ) {
 				$ids[ $p . ':' . $i ] = isset( $ids[ $p . ':' . $i ] ) ? $ids[ $p . ':' . $i ] + 1 : 1;
@@ -7809,13 +8029,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** The post an interrupted insert ('intent') produced, if it got far enough to carry its ID and run id. */
-	function xrv_cli_intent_post( $key, $run_id ) {
-		$ref = xrv_cli_parse_ref( $key );
+	function xrvgal_cli_intent_post( $key, $run_id ) {
+		$ref = xrvgal_cli_parse_ref( $key );
 		if ( is_wp_error( $ref ) ) {
 			return 0;
 		}
-		foreach ( xrv_cli_find_videos( $ref[0], $ref[1] ) as $pid ) {
-			if ( (string) get_post_meta( $pid, '_xrv_run_id', true ) === (string) $run_id ) {
+		foreach ( xrvgal_cli_find_videos( $ref[0], $ref[1] ) as $pid ) {
+			if ( (string) get_post_meta( $pid, '_xrvgal_run_id', true ) === (string) $run_id ) {
 				return (int) $pid;
 			}
 		}
@@ -7823,7 +8043,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** One output line per record (+ warnings, + diffs on a dry run). */
-	function xrv_cli_print_entry( $n, $total, $entry ) {
+	function xrvgal_cli_print_entry( $n, $total, $entry ) {
 		$extra = '';
 		if ( ! empty( $entry['attachments']['reused'] ) ) {
 			$extra .= '  reused poster ' . implode( ',', $entry['attachments']['reused'] );
@@ -7842,12 +8062,12 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			WP_CLI::log( '      warning: ' . $msg );
 		}
 		if ( ! empty( $entry['diffs'] ) ) {
-			xrv_cli_print_diffs( $entry['diffs'] );
+			xrvgal_cli_print_diffs( $entry['diffs'] );
 		}
 	}
 
 	/** Status counts over every record in a log. */
-	function xrv_cli_log_counts( $log ) {
+	function xrvgal_cli_log_counts( $log ) {
 		$c = array();
 		foreach ( $log->data['records'] as $r ) {
 			$s       = isset( $r['status'] ) ? $r['status'] : '?';
@@ -7861,7 +8081,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	 * The import loop. $o: records, total, limit, max_seconds, t0, dry_run, resume_cmd (callable: log => string).
 	 * Returns array( processed, failed, stopped reason ('' | limit | time | lock), changed post IDs ).
 	 */
-	function xrv_cli_import_loop( $log, $ctx, $o ) {
+	function xrvgal_cli_import_loop( $log, $ctx, $o ) {
 		$run_id    = $log->data['run_id'];
 		$processed = 0;
 		$failed    = 0;
@@ -7883,7 +8103,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$stopped = 'time';
 				break;
 			}
-			if ( ! $o['dry_run'] && ! xrv_lock_heartbeat( $run_id ) ) {
+			if ( ! $o['dry_run'] && ! xrvgal_lock_heartbeat( $run_id ) ) {
 				$stopped = 'lock';
 				break;
 			}
@@ -7891,11 +8111,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$c['intent'] = function ( $entry ) use ( $log, $ref, $n ) {
 				$log->put( $ref, array_merge( array( 'index' => $n + 1 ), $entry ) );
 			};
-			$resumed = ( $prev && 'intent' === $prev['status'] ) ? xrv_cli_intent_post( $prev['key'], $run_id ) : 0;
+			$resumed = ( $prev && 'intent' === $prev['status'] ) ? xrvgal_cli_intent_post( $prev['key'], $run_id ) : 0;
 			if ( $resumed ) { // the insert happened before the interruption: finish that post's fields, keep it "created"
 				$c['on_existing'] = 'update';
 			}
-			$entry = xrv_import_record( $rec, $c );
+			$entry = xrvgal_import_record( $rec, $c );
 			if ( $resumed && 'failed' !== $entry['status'] ) {
 				$entry['status']         = 'created';
 				$entry['post_id']        = $resumed;
@@ -7911,7 +8131,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			} elseif ( in_array( $entry['status'], array( 'created', 'updated' ), true ) ) {
 				$changed[] = (int) $entry['post_id'];
 			}
-			xrv_cli_print_entry( $n + 1, $o['total'], $entry );
+			xrvgal_cli_print_entry( $n + 1, $o['total'], $entry );
 		}
 		if ( $done ) {
 			WP_CLI::log( sprintf( '%d record(s) were already done in this run and were skipped.', $done ) );
@@ -7920,7 +8140,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** The exact command that continues an import run. */
-	function xrv_cli_resume_cmd( $file, $log, $assoc ) {
+	function xrvgal_cli_resume_cmd( $file, $log, $assoc ) {
 		$cmd = 'wp xrv import ' . escapeshellarg( $file ) . ' --resume=' . escapeshellarg( $log->path );
 		foreach ( array( 'limit', 'max-seconds' ) as $k ) {
 			if ( isset( $assoc[ $k ] ) ) {
@@ -7933,13 +8153,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12g. Rollback of an import or collection run ---- */
 
 	/** Undo one CREATED record: force-delete (never trash) the post and the attachments the run sideloaded for it. */
-	function xrv_cli_rollback_created( $r, $pid, $run_id, $force, $dry, $res ) {
+	function xrvgal_cli_rollback_created( $r, $pid, $run_id, $force, $dry, $res ) {
 		$post = $pid ? get_post( $pid ) : null;
 		if ( ! $post ) {
 			$res['message'] = 'already gone';
 			return $res;
 		}
-		if ( (string) get_post_meta( $pid, '_xrv_run_id', true ) !== (string) $run_id ) {
+		if ( (string) get_post_meta( $pid, '_xrvgal_run_id', true ) !== (string) $run_id ) {
 			$res['status']  = 'refused';
 			$res['message'] = sprintf( 'post %d does not carry this run id; left alone', $pid );
 			return $res;
@@ -7958,7 +8178,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		$gone = array();
 		foreach ( $atts as $aid ) {
-			if ( xrv_attachment_is_exclusive( $aid, $pid ) ) { // checked BEFORE the post goes: it must still be this post's alone
+			if ( xrvgal_attachment_is_exclusive( $aid, $pid ) ) { // checked BEFORE the post goes: it must still be this post's alone
 				wp_delete_attachment( $aid, true );
 				$gone[] = $aid;
 			} else {
@@ -7972,7 +8192,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Undo one UPDATED record from its before-image. A field changed again since the run is kept unless --force. */
-	function xrv_cli_rollback_updated( $r, $pid, $force, $dry, $res ) {
+	function xrvgal_cli_rollback_updated( $r, $pid, $force, $dry, $res ) {
 		if ( ! $pid || ! get_post( $pid ) ) {
 			$res['status']  = 'failed';
 			$res['message'] = sprintf( 'post %d no longer exists', $pid );
@@ -7984,12 +8204,12 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		$diffs  = array();
 		$kept   = array();
 		foreach ( $before as $f => $old ) {
-			$cur = xrv_cli_field_get( $pid, $f );
-			if ( array_key_exists( $f, $after ) && ! xrv_cli_same_field( $f, $cur, $after[ $f ] ) && ! $force ) {
+			$cur = xrvgal_cli_field_get( $pid, $f );
+			if ( array_key_exists( $f, $after ) && ! xrvgal_cli_same_field( $f, $cur, $after[ $f ] ) && ! $force ) {
 				$kept[] = $f;
 				continue;
 			}
-			if ( ! xrv_cli_same_field( $f, $cur, $old ) ) {
+			if ( ! xrvgal_cli_same_field( $f, $cur, $old ) ) {
 				$set[ $f ] = $old;
 				$diffs[]   = array( 'field' => $f, 'before' => $cur, 'after' => $old );
 			}
@@ -8008,9 +8228,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$res['message'] = sprintf( 'post %d: %d field(s) would be restored', $pid, count( $diffs ) );
 			return $res;
 		}
-		$errs = $set ? xrv_cli_fields_set( $pid, $set ) : array();
+		$errs = $set ? xrvgal_cli_fields_set( $pid, $set ) : array();
 		foreach ( isset( $r['attachments']['sideloaded'] ) ? array_map( 'intval', (array) $r['attachments']['sideloaded'] ) : array() as $aid ) {
-			if ( xrv_attachment_is_exclusive( $aid, $pid ) && (int) get_post_meta( $pid, '_xrv_local_thumb_id', true ) !== $aid && (int) get_post_meta( $pid, '_thumbnail_id', true ) !== $aid ) {
+			if ( xrvgal_attachment_is_exclusive( $aid, $pid ) && (int) get_post_meta( $pid, '_xrvgal_local_thumb_id', true ) !== $aid && (int) get_post_meta( $pid, '_thumbnail_id', true ) !== $aid ) {
 				wp_delete_attachment( $aid, true );
 				$res['message'] = sprintf( 'deleted sideloaded attachment %d; ', $aid );
 			}
@@ -8022,9 +8242,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Recount every term of the three video taxonomies, then delete terms the run created that nothing uses now. */
-	function xrv_cli_recount_terms( $created, $dry ) {
+	function xrvgal_cli_recount_terms( $created, $dry ) {
 		global $wpdb;
-		foreach ( array( 'xrv_series', 'xrv_audience', 'xrv_topic' ) as $tax ) {
+		foreach ( array( 'xrvgal_series', 'xrvgal_audience', 'xrvgal_topic' ) as $tax ) {
 			$tt = get_terms( array( 'taxonomy' => $tax, 'hide_empty' => false, 'fields' => 'tt_ids' ) );
 			if ( ! is_wp_error( $tt ) && $tt && ! $dry ) {
 				wp_update_term_count_now( array_map( 'intval', $tt ), $tax );
@@ -8048,7 +8268,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Roll back an import or collection run (newest record first). Returns array( changed post IDs, problem count ). */
-	function xrv_cli_rollback_run( $src, $rb, $force, $dry ) {
+	function xrvgal_cli_rollback_run( $src, $rb, $force, $dry ) {
 		$run_id   = (string) $src->data['run_id'];
 		$records  = array_reverse( $src->data['records'] );
 		$total    = count( $records );
@@ -8061,13 +8281,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$pid    = isset( $r['post_id'] ) ? (int) $r['post_id'] : 0;
 			$res    = array( 'key' => isset( $r['key'] ) ? $r['key'] : $ref, 'status' => 'skipped', 'message' => '', 'post_id' => $pid, 'was' => $status, 'warnings' => array() );
 			if ( 'intent' === $status ) { // interrupted insert: did the post get written?
-				$pid    = 'collection' === $src->data['kind'] ? xrv_cli_collection_by_run( $r, $run_id ) : xrv_cli_intent_post( $r['key'], $run_id );
+				$pid    = 'collection' === $src->data['kind'] ? xrvgal_cli_collection_by_run( $r, $run_id ) : xrvgal_cli_intent_post( $r['key'], $run_id );
 				$status = $pid ? 'created' : $status;
 			}
 			if ( 'created' === $status ) {
-				$res = xrv_cli_rollback_created( $r, $pid, $run_id, $force, $dry, $res );
+				$res = xrvgal_cli_rollback_created( $r, $pid, $run_id, $force, $dry, $res );
 			} elseif ( 'updated' === $status ) {
-				$res = xrv_cli_rollback_updated( $r, $pid, $force, $dry, $res );
+				$res = xrvgal_cli_rollback_updated( $r, $pid, $force, $dry, $res );
 			} else {
 				$res['message'] = 'nothing to undo (' . ( '' === $status ? 'unknown' : $status ) . ')';
 			}
@@ -8081,9 +8301,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$problems++;
 			}
 			$rb->put( $ref, $res );
-			xrv_cli_print_entry( $i + 1, $total, $res );
+			xrvgal_cli_print_entry( $i + 1, $total, $res );
 		}
-		$gone = xrv_cli_recount_terms( $created, $dry );
+		$gone = xrvgal_cli_recount_terms( $created, $dry );
 		WP_CLI::log( sprintf( 'Terms recounted. %s created by the run and now unused: %s', $dry ? 'Would delete terms' : 'Deleted terms', $gone ? implode( ', ', $gone ) : 'none' ) );
 		$rb->data['terms_deleted'] = $gone;
 		return array( $changed, $problems );
@@ -8091,17 +8311,17 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 
 	/* ---- 12h. Collections: validation and the idempotent upsert shared by `collection set` and `apply` ---- */
 
-	/** The xrv_collection with exactly this post_name (any status but trash), lowest ID first, or 0. */
-	function xrv_cli_collection_id( $slug ) {
+	/** The xrvgal_collection with exactly this post_name (any status but trash), lowest ID first, or 0. */
+	function xrvgal_cli_collection_id( $slug ) {
 		global $wpdb;
-		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'xrv_collection' AND post_name = %s AND post_status <> 'trash' ORDER BY ID ASC LIMIT 1", (string) $slug ) );
+		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'xrvgal_collection' AND post_name = %s AND post_status <> 'trash' ORDER BY ID ASC LIMIT 1", (string) $slug ) );
 	}
 
 	/** The collection an interrupted insert ('intent') produced, if it carries this run id. */
-	function xrv_cli_collection_by_run( $r, $run_id ) {
+	function xrvgal_cli_collection_by_run( $r, $run_id ) {
 		$slug = isset( $r['slug'] ) ? (string) $r['slug'] : preg_replace( '/^collection:/', '', (string) $r['key'] );
-		$id   = xrv_cli_collection_id( $slug );
-		return ( $id && (string) get_post_meta( $id, '_xrv_run_id', true ) === (string) $run_id ) ? $id : 0;
+		$id   = xrvgal_cli_collection_id( $slug );
+		return ( $id && (string) get_post_meta( $id, '_xrvgal_run_id', true ) === (string) $run_id ) ? $id : 0;
 	}
 
 	/**
@@ -8109,7 +8329,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	 * writing. Returns array( errors, warnings, c ) where c = slug, title|null, layout|null, orderby|null,
 	 * ids (ordered video post IDs) | null; null = not given (leave as-is on update).
 	 */
-	function xrv_cli_collection_validate( $spec ) {
+	function xrvgal_cli_collection_validate( $spec ) {
 		$e    = array();
 		$w    = array();
 		$raw  = ( isset( $spec['slug'] ) && is_scalar( $spec['slug'] ) ) ? trim( (string) $spec['slug'] ) : '';
@@ -8143,12 +8363,12 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$refs     = is_array( $spec['videos'] ) ? $spec['videos'] : preg_split( '/[\s,]+/', (string) $spec['videos'], -1, PREG_SPLIT_NO_EMPTY );
 			$c['ids'] = array();
 			foreach ( $refs as $ref ) {
-				$p = xrv_cli_parse_ref( is_scalar( $ref ) ? (string) $ref : '' );
+				$p = xrvgal_cli_parse_ref( is_scalar( $ref ) ? (string) $ref : '' );
 				if ( is_wp_error( $p ) ) {
 					$e[] = $p->get_error_message();
 					continue;
 				}
-				$found = xrv_cli_find_videos( $p[0], $p[1] );
+				$found = xrvgal_cli_find_videos( $p[0], $p[1] );
 				if ( ! $found ) {
 					$e[] = sprintf( 'unknown video %s:%s (no xroad_video with that provider + ID)', $p[0], $p[1] );
 					continue;
@@ -8168,25 +8388,25 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 
 	/**
 	 * Idempotent upsert of one validated collection. Created as 'publish' (the type is non-public) with an
-	 * explicit post_name; afterwards get_page_by_path( slug, OBJECT, 'xrv_collection' ) must resolve to it.
-	 * $ctx: dry_run, run_id, intent (callable). Returns a log entry like xrv_import_record().
+	 * explicit post_name; afterwards get_page_by_path( slug, OBJECT, 'xrvgal_collection' ) must resolve to it.
+	 * $ctx: dry_run, run_id, intent (callable). Returns a log entry like xrvgal_import_record().
 	 */
-	function xrv_cli_collection_upsert( $c, $ctx ) {
-		$cid = xrv_cli_collection_id( $c['slug'] );
+	function xrvgal_cli_collection_upsert( $c, $ctx ) {
+		$cid = xrvgal_cli_collection_id( $c['slug'] );
 		$out = array( 'key' => 'collection:' . $c['slug'], 'slug' => $c['slug'], 'status' => 'failed', 'message' => '', 'post_id' => $cid, 'warnings' => array() );
 		$d   = array( 'post.post_status' => 'publish' );
 		if ( ! $cid || null !== $c['title'] ) {
 			$d['post.post_title'] = null !== $c['title'] ? $c['title'] : ucwords( str_replace( '-', ' ', $c['slug'] ) );
 		}
 		if ( null !== $c['ids'] || ! $cid ) {
-			$d['meta._xrvc_video_ids'] = implode( ',', (array) $c['ids'] );
+			$d['meta._xrvgal_c_video_ids'] = implode( ',', (array) $c['ids'] );
 		}
-		foreach ( array( 'layout' => 'meta._xrvc_layout', 'orderby' => 'meta._xrvc_orderby' ) as $k => $f ) {
+		foreach ( array( 'layout' => 'meta._xrvgal_c_layout', 'orderby' => 'meta._xrvgal_c_orderby' ) as $k => $f ) {
 			if ( null !== $c[ $k ] || ! $cid ) {
 				$d[ $f ] = (string) $c[ $k ];
 			}
 		}
-		$diff = xrv_cli_diff( $cid, $d );
+		$diff = xrvgal_cli_diff( $cid, $d );
 		if ( $cid && ! $diff['diffs'] ) {
 			$out['status']  = 'skipped';
 			$out['message'] = sprintf( 'collection %d unchanged; nothing written', $cid );
@@ -8202,13 +8422,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( ! empty( $ctx['intent'] ) && is_callable( $ctx['intent'] ) ) {
 				call_user_func( $ctx['intent'], array_merge( $out, array( 'status' => 'intent', 'message' => 'insert started' ) ) );
 			}
-			$meta = array( '_xrv_run_id' => (string) $ctx['run_id'] );
+			$meta = array( '_xrvgal_run_id' => (string) $ctx['run_id'] );
 			foreach ( $d as $f => $v ) {
 				if ( 0 === strpos( $f, 'meta.' ) ) {
 					$meta[ substr( $f, 5 ) ] = $v;
 				}
 			}
-			$new = wp_insert_post( wp_slash( array( 'post_type' => 'xrv_collection', 'post_status' => 'publish', 'post_title' => $d['post.post_title'], 'post_name' => $c['slug'], 'meta_input' => $meta ) ), true );
+			$new = wp_insert_post( wp_slash( array( 'post_type' => 'xrvgal_collection', 'post_status' => 'publish', 'post_title' => $d['post.post_title'], 'post_name' => $c['slug'], 'meta_input' => $meta ) ), true );
 			if ( is_wp_error( $new ) || ! $new ) {
 				$out['message'] = 'insert failed: ' . ( is_wp_error( $new ) ? $new->get_error_message() : 'unknown error' );
 				return $out;
@@ -8218,10 +8438,10 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$out['created_status'] = get_post_status( $cid );
 			$out['message']        = sprintf( 'collection %d created (%d video(s))', $cid, count( (array) $c['ids'] ) );
 		} else {
-			$out['warnings'] = xrv_cli_fields_set( $cid, $diff['set'] );
+			$out['warnings'] = xrvgal_cli_fields_set( $cid, $diff['set'] );
 			$after           = array();
 			foreach ( array_keys( $diff['before'] ) as $f ) {
-				$after[ $f ] = xrv_cli_field_get( $cid, $f );
+				$after[ $f ] = xrvgal_cli_field_get( $cid, $f );
 			}
 			$out['status']  = 'updated';
 			$out['before']  = $diff['before'];
@@ -8230,7 +8450,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$out['diffs']   = $diff['diffs'];
 		}
 		$out['post_id'] = $cid;
-		$hit            = get_page_by_path( $c['slug'], OBJECT, 'xrv_collection' );
+		$hit            = get_page_by_path( $c['slug'], OBJECT, 'xrvgal_collection' );
 		$out['resolves'] = ( $hit && (int) $hit->ID === $cid );
 		if ( ! $out['resolves'] ) {
 			$out['warnings'][] = sprintf( 'get_page_by_path("%s") resolves to %s, not collection %d', $c['slug'], $hit ? 'post ' . $hit->ID : 'nothing', $cid );
@@ -8241,7 +8461,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12i. Apply: raw images (pre-apply / post-apply), restore helpers ---- */
 
 	/** An option exactly as stored (read from the database, not through filters): exists, value, autoload. */
-	function xrv_cli_option_raw( $name ) {
+	function xrvgal_cli_option_raw( $name ) {
 		global $wpdb;
 		$row = $wpdb->get_row( $wpdb->prepare( "SELECT option_value, autoload FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", $name ) );
 		if ( ! $row ) {
@@ -8251,14 +8471,14 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Write an option back RAW: the sanitize filter is removed around the write; absent = delete_option(). */
-	function xrv_cli_option_restore( $name, $img ) {
+	function xrvgal_cli_option_restore( $name, $img ) {
 		global $wp_filter;
 		$hook  = 'sanitize_option_' . $name;
 		$saved = isset( $wp_filter[ $hook ] ) ? $wp_filter[ $hook ] : null;
 		remove_all_filters( $hook );
 		if ( empty( $img['exists'] ) ) {
 			delete_option( $name );
-		} elseif ( ! xrv_cli_option_raw( $name )['exists'] ) {
+		} elseif ( ! xrvgal_cli_option_raw( $name )['exists'] ) {
 			add_option( $name, $img['value'], '', ! in_array( (string) $img['autoload'], array( 'no', 'off', 'auto-off' ), true ) );
 		} else {
 			update_option( $name, $img['value'] );
@@ -8269,55 +8489,55 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** The channel-sync schedule: next timestamp and recurrence (false when none). */
-	function xrv_cli_cron_image() {
-		return array( 'timestamp' => wp_next_scheduled( 'xrv_sync_event' ), 'recurrence' => wp_get_schedule( 'xrv_sync_event' ) );
+	function xrvgal_cli_cron_image() {
+		return array( 'timestamp' => wp_next_scheduled( 'xrvgal_sync_event' ), 'recurrence' => wp_get_schedule( 'xrvgal_sync_event' ) );
 	}
 
 	/** Put the sync schedule back exactly: clear, then schedule at the recorded timestamp / recurrence, or none. */
-	function xrv_cli_cron_restore( $img ) {
-		wp_clear_scheduled_hook( 'xrv_sync_event' );
+	function xrvgal_cli_cron_restore( $img ) {
+		wp_clear_scheduled_hook( 'xrvgal_sync_event' );
 		if ( ! empty( $img['timestamp'] ) ) {
 			if ( ! empty( $img['recurrence'] ) ) {
-				wp_schedule_event( (int) $img['timestamp'], (string) $img['recurrence'], 'xrv_sync_event' );
+				wp_schedule_event( (int) $img['timestamp'], (string) $img['recurrence'], 'xrvgal_sync_event' );
 			} else {
-				wp_schedule_single_event( (int) $img['timestamp'], 'xrv_sync_event' );
+				wp_schedule_single_event( (int) $img['timestamp'], 'xrvgal_sync_event' );
 			}
 		}
 	}
 
 	/** Field lists captured per touched object. */
-	function xrv_cli_image_fields( $type ) {
+	function xrvgal_cli_image_fields( $type ) {
 		if ( 'collection' === $type ) {
-			return array( 'post.post_title', 'post.post_status', 'post.post_name', 'meta._xrvc_video_ids', 'meta._xrvc_layout', 'meta._xrvc_orderby' );
+			return array( 'post.post_title', 'post.post_status', 'post.post_name', 'meta._xrvgal_c_video_ids', 'meta._xrvgal_c_layout', 'meta._xrvgal_c_orderby' );
 		}
-		return array( 'post.post_status', 'post.menu_order', 'post.post_date', 'post.post_date_gmt', 'meta._xrv_dedicated_url', 'meta._xrv_watch_page', 'meta._xrv_speakers' );
+		return array( 'post.post_status', 'post.menu_order', 'post.post_date', 'post.post_date_gmt', 'meta._xrvgal_dedicated_url', 'meta._xrvgal_watch_page', 'meta._xrvgal_speakers' );
 	}
 
 	/**
-	 * Capture everything an apply may touch: raw xrv_settings and xrv_permalinks, the sync schedule, each
+	 * Capture everything an apply may touch: raw xrvgal_settings and xrvgal_permalinks, the sync schedule, each
 	 * touched collection (by slug) and video (by "provider:id"), plus a hash of the rewrite rules.
 	 */
-	function xrv_cli_apply_capture( $slugs, $refs ) {
+	function xrvgal_cli_apply_capture( $slugs, $refs ) {
 		$img = array(
-			'options'     => array( 'xrv_settings' => xrv_cli_option_raw( 'xrv_settings' ), 'xrv_permalinks' => xrv_cli_option_raw( 'xrv_permalinks' ) ),
-			'cron'        => xrv_cli_cron_image(),
+			'options'     => array( 'xrvgal_settings' => xrvgal_cli_option_raw( 'xrvgal_settings' ), 'xrvgal_permalinks' => xrvgal_cli_option_raw( 'xrvgal_permalinks' ) ),
+			'cron'        => xrvgal_cli_cron_image(),
 			'collections' => array(),
 			'videos'      => array(),
 			'rewrite'     => md5( maybe_serialize( get_option( 'rewrite_rules' ) ) ),
-			'rewrite_xrv' => xrv_cli_rewrite_fingerprint(),
+			'rewrite_xrv' => xrvgal_cli_rewrite_fingerprint(),
 		);
 		foreach ( (array) $slugs as $slug ) {
-			$cid = xrv_cli_collection_id( $slug );
+			$cid = xrvgal_cli_collection_id( $slug );
 			$c   = array( 'exists' => (bool) $cid, 'post_id' => $cid, 'fields' => array() );
-			foreach ( $cid ? xrv_cli_image_fields( 'collection' ) : array() as $f ) {
-				$c['fields'][ $f ] = xrv_cli_field_get( $cid, $f );
+			foreach ( $cid ? xrvgal_cli_image_fields( 'collection' ) : array() as $f ) {
+				$c['fields'][ $f ] = xrvgal_cli_field_get( $cid, $f );
 			}
 			$img['collections'][ $slug ] = $c;
 		}
 		foreach ( (array) $refs as $ref => $pid ) {
 			$v = array( 'post_id' => (int) $pid, 'fields' => array() );
-			foreach ( xrv_cli_image_fields( 'video' ) as $f ) {
-				$v['fields'][ $f ] = xrv_cli_field_get( $pid, $f );
+			foreach ( xrvgal_cli_image_fields( 'video' ) as $f ) {
+				$v['fields'][ $f ] = xrvgal_cli_field_get( $pid, $f );
 			}
 			$img['videos'][ $ref ] = $v;
 		}
@@ -8325,7 +8545,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Paths that differ between two images (JSON-equal comparison per object). */
-	function xrv_cli_image_diff( $a, $b, $skip_rewrite = false ) {
+	function xrvgal_cli_image_diff( $a, $b, $skip_rewrite = false ) {
 		$out = array();
 		foreach ( array( 'options', 'collections', 'videos' ) as $sec ) {
 			$keys = array_unique( array_merge( array_keys( (array) $a[ $sec ] ), array_keys( (array) $b[ $sec ] ) ) );
@@ -8338,7 +8558,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 		}
 		if ( wp_json_encode( $a['cron'] ) !== wp_json_encode( $b['cron'] ) ) {
-			$out[] = 'cron.xrv_sync_event';
+			$out[] = 'cron.xrvgal_sync_event';
 		}
 		// 2.11.2: compare XRV's own rules. The whole table also changes when other plugins' rules are rebuilt in
 		// another context (a plugin update, a web-request flush), which made a correct restore report a difference.
@@ -8351,10 +8571,10 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Fingerprint of the stored rewrite rules that route to XRV (videos and collections): key, query and order. */
-	function xrv_cli_rewrite_fingerprint() {
+	function xrvgal_cli_rewrite_fingerprint() {
 		$mine = array();
 		foreach ( (array) get_option( 'rewrite_rules' ) as $match => $query ) {
-			if ( preg_match( '/(^|[?&])(xroad_video|xrv_collection|xrv_series|xrv_audience|xrv_topic)=|post_type=(xroad_video|xrv_collection)\b/', (string) $query ) ) {
+			if ( preg_match( '/(^|[?&])(xroad_video|xrvgal_collection|xrvgal_series|xrvgal_audience|xrvgal_topic)=|post_type=(xroad_video|xrvgal_collection)\b/', (string) $query ) ) {
 				$mine[] = $match . ' => ' . $query;
 			}
 		}
@@ -8362,7 +8582,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Flush the object cache and, on WP Engine, its page / CDN caches (each method guarded). */
-	function xrv_cli_purge_caches() {
+	function xrvgal_cli_purge_caches() {
 		wp_cache_flush();
 		if ( class_exists( 'WpeCommon' ) ) {
 			foreach ( array( 'purge_memcached', 'clear_maxcdn_cache', 'purge_varnish_cache' ) as $m ) {
@@ -8376,15 +8596,15 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12j. Apply: validate a manifest into a plan (no writes) ---- */
 
 	/** One manifest video: patches only status, dedicated_url (null / "" deletes), watch_page, menu_order, post_date, speakers (2.13.0; null / "" deletes). */
-	function xrv_cli_apply_video_spec( $vrec, &$e ) {
+	function xrvgal_cli_apply_video_spec( $vrec, &$e ) {
 		$prov = ( isset( $vrec['provider'] ) && is_scalar( $vrec['provider'] ) && '' !== (string) $vrec['provider'] ) ? (string) $vrec['provider'] : 'youtube';
-		$ref  = xrv_cli_parse_ref( $prov . ':' . ( isset( $vrec['id'] ) && is_scalar( $vrec['id'] ) ? (string) $vrec['id'] : '' ) );
+		$ref  = xrvgal_cli_parse_ref( $prov . ':' . ( isset( $vrec['id'] ) && is_scalar( $vrec['id'] ) ? (string) $vrec['id'] : '' ) );
 		if ( is_wp_error( $ref ) ) {
 			$e[] = 'videos: ' . $ref->get_error_message();
 			return null;
 		}
 		$key   = $ref[0] . ':' . $ref[1];
-		$found = xrv_cli_find_videos( $ref[0], $ref[1] );
+		$found = xrvgal_cli_find_videos( $ref[0], $ref[1] );
 		if ( ! $found ) {
 			$e[] = sprintf( 'videos: unknown video %s (no xroad_video with that provider + ID)', $key );
 			return null;
@@ -8417,23 +8637,23 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 		}
 		if ( array_key_exists( 'watch_page', $src ) ) {
-			$wp = xrv_norm_watch_page( is_array( $src['watch_page'] ) ? null : $src['watch_page'] );
-			if ( '' !== $wp && ! ( '1' === $wp && null === xrv_cli_field_get( $pid, 'meta._xrv_watch_page' ) ) ) {
-				$d['meta._xrv_watch_page'] = $wp;
+			$wp = xrvgal_norm_watch_page( is_array( $src['watch_page'] ) ? null : $src['watch_page'] );
+			if ( '' !== $wp && ! ( '1' === $wp && null === xrvgal_cli_field_get( $pid, 'meta._xrvgal_watch_page' ) ) ) {
+				$d['meta._xrvgal_watch_page'] = $wp;
 			}
 		}
 		if ( array_key_exists( 'dedicated_url', $src ) ) {
-			$u = ( null === $src['dedicated_url'] || is_scalar( $src['dedicated_url'] ) ) ? xrv_cli_resolve_url( (string) $src['dedicated_url'] ) : new WP_Error( 'xrv_url', 'dedicated_url must be a string' );
+			$u = ( null === $src['dedicated_url'] || is_scalar( $src['dedicated_url'] ) ) ? xrvgal_cli_resolve_url( (string) $src['dedicated_url'] ) : new WP_Error( 'xrvgal_url', 'dedicated_url must be a string' );
 			if ( is_wp_error( $u ) ) {
 				$e[] = sprintf( 'videos %s: %s', $key, $u->get_error_message() );
 			} else {
-				$d['meta._xrv_dedicated_url'] = '' === $u ? null : $u;
+				$d['meta._xrvgal_dedicated_url'] = '' === $u ? null : $u;
 			}
 		}
 		if ( array_key_exists( 'speakers', $src ) ) { // 2.13.0
 			if ( null === $src['speakers'] || is_scalar( $src['speakers'] ) || is_array( $src['speakers'] ) ) {
-				$sp = xrv_clean_speakers( is_array( $src['speakers'] ) ? implode( ', ', array_filter( $src['speakers'], 'is_scalar' ) ) : (string) $src['speakers'] );
-				$d['meta._xrv_speakers'] = '' === $sp ? null : $sp;
+				$sp = xrvgal_clean_speakers( is_array( $src['speakers'] ) ? implode( ', ', array_filter( $src['speakers'], 'is_scalar' ) ) : (string) $src['speakers'] );
+				$d['meta._xrvgal_speakers'] = '' === $sp ? null : $sp;
 			} else {
 				$e[] = sprintf( 'videos %s: speakers must be a string or a list of names', $key );
 			}
@@ -8442,12 +8662,12 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	}
 
 	/** Validate the requested manifest sections. Returns array( errors, warnings, plan ). */
-	function xrv_cli_apply_plan( $m, $sections, $include_sync ) {
+	function xrvgal_cli_apply_plan( $m, $sections, $include_sync ) {
 		$e    = array();
 		$w    = array();
 		$plan = array( 'settings' => null, 'permalinks' => null, 'videos' => array(), 'collections' => array() );
 		if ( in_array( 'settings', $sections, true ) && isset( $m['settings'] ) ) {
-			$known   = array_merge( array_keys( xrv_settings_defaults() ), array( 'icon_override' ) );
+			$known   = array_merge( array_keys( xrvgal_settings_defaults() ), array( 'icon_override' ) );
 			$partial = array();
 			$sync    = array();
 			foreach ( is_array( $m['settings'] ) ? $m['settings'] : array() as $k => $val ) {
@@ -8470,9 +8690,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( ! isset( $m['permalinks'] ) || ! is_array( $m['permalinks'] ) ) {
 				$e[] = 'the permalinks section was requested but the manifest has no "permalinks" object';
 			} else {
-				$cur = xrv_permalinks();
-				$s   = xrv_sanitize_permalink_base( array_key_exists( 'single', $m['permalinks'] ) ? $m['permalinks']['single'] : $cur['single'], 'video' );
-				$a   = xrv_sanitize_permalink_base( array_key_exists( 'archive', $m['permalinks'] ) ? (string) $m['permalinks']['archive'] : $cur['archive'], '' );
+				$cur = xrvgal_permalinks();
+				$s   = xrvgal_sanitize_permalink_base( array_key_exists( 'single', $m['permalinks'] ) ? $m['permalinks']['single'] : $cur['single'], 'video' );
+				$a   = xrvgal_sanitize_permalink_base( array_key_exists( 'archive', $m['permalinks'] ) ? (string) $m['permalinks']['archive'] : $cur['archive'], '' );
 				foreach ( array( $s, $a ) as $r ) {
 					if ( is_wp_error( $r ) ) {
 						$e[] = 'permalinks: ' . $r->get_error_message();
@@ -8487,7 +8707,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		if ( in_array( 'videos', $sections, true ) ) {
 			foreach ( ( isset( $m['videos'] ) && is_array( $m['videos'] ) ) ? $m['videos'] : array() as $vrec ) {
-				$spec = is_array( $vrec ) ? xrv_cli_apply_video_spec( $vrec, $e ) : null;
+				$spec = is_array( $vrec ) ? xrvgal_cli_apply_video_spec( $vrec, $e ) : null;
 				if ( $spec ) {
 					$plan['videos'][ $spec['ref'] ] = $spec;
 				}
@@ -8495,7 +8715,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		if ( in_array( 'collections', $sections, true ) ) {
 			foreach ( ( isset( $m['collections'] ) && is_array( $m['collections'] ) ) ? $m['collections'] : array() as $spec ) {
-				list( $ce, $cw, $c ) = xrv_cli_collection_validate( is_array( $spec ) ? $spec : array() );
+				list( $ce, $cw, $c ) = xrvgal_cli_collection_validate( is_array( $spec ) ? $spec : array() );
 				foreach ( $ce as $x ) {
 					$e[] = sprintf( 'collections[%s]: %s', $c['slug'], $x );
 				}
@@ -8515,11 +8735,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12k. Apply: what a new video base would shadow, and dedicated URLs vs the new permalink ---- */
 
 	/** Report for a base change. Returns array( lines, shadow (count), differ (count), equal (count) ). */
-	function xrv_cli_permalink_report( $single, $archive, $use_front = null ) {
+	function xrvgal_cli_permalink_report( $single, $archive, $use_front = null ) {
 		global $wpdb, $wp_rewrite;
 		$lines  = array();
 		$shadow = 0;
-		$front  = xrv_video_front( $use_front );
+		$front  = xrvgal_video_front( $use_front );
 		$bases  = array( 'single' => $single );
 		if ( '' !== (string) $archive ) {
 			$bases['archive'] = $archive;
@@ -8538,13 +8758,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$shadow++;
 				$lines[] = sprintf( '  SHADOW: /%s/ resolves to %s %d today', $path, get_post_type( $hit ), $hit );
 			}
-			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type FROM {$wpdb->posts} WHERE post_name = %s AND post_status = 'publish' AND post_type NOT IN ('attachment','revision','nav_menu_item','xroad_video','xrv_collection') ORDER BY ID ASC LIMIT 10", $base ) );
+			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type FROM {$wpdb->posts} WHERE post_name = %s AND post_status = 'publish' AND post_type NOT IN ('attachment','revision','nav_menu_item','xroad_video','xrvgal_collection') ORDER BY ID ASC LIMIT 10", $base ) );
 			foreach ( (array) $rows as $r ) {
 				$lines[] = sprintf( '  note: published %s %d uses the slug "%s" (%s)', $r->post_type, $r->ID, $base, get_permalink( (int) $r->ID ) );
 			}
 			$terms = get_terms( array( 'slug' => $base, 'hide_empty' => false, 'taxonomy' => array_values( get_taxonomies( array( 'public' => true ) ) ) ) );
 			foreach ( is_wp_error( $terms ) ? array() : (array) $terms as $t ) {
-				if ( 'category' === $t->taxonomy && $front === xrv_permalink_front() && false !== strpos( (string) get_option( 'permalink_structure' ), '%category%' ) ) {
+				if ( 'category' === $t->taxonomy && $front === xrvgal_permalink_front() && false !== strpos( (string) get_option( 'permalink_structure' ), '%category%' ) ) {
 					$shadow++;
 					$posts   = get_posts( array( 'category' => $t->term_id, 'numberposts' => 5, 'post_status' => 'publish', 'fields' => 'ids' ) );
 					$lines[] = sprintf( '  SHADOW: category "%s" (%d post(s)): its posts live at /%s/<postname>/; XRV takes one of those addresses only for a published video that has been handed it (no dedicated URL at that address), and every other post keeps serving', html_entity_decode( $t->name, ENT_QUOTES, 'UTF-8' ), $t->count, $path );
@@ -8568,11 +8788,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				}
 			}
 		}
-		$rows   = $wpdb->get_results( "SELECT p.ID, p.post_name, m.meta_value AS url FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_xrv_dedicated_url' WHERE p.post_type = 'xroad_video' AND p.post_status NOT IN ('trash','auto-draft') AND m.meta_value <> '' ORDER BY p.menu_order ASC, p.ID ASC" );
+		$rows   = $wpdb->get_results( "SELECT p.ID, p.post_name, m.meta_value AS url FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_xrvgal_dedicated_url' WHERE p.post_type = 'xroad_video' AND p.post_status NOT IN ('trash','auto-draft') AND m.meta_value <> '' ORDER BY p.menu_order ASC, p.ID ASC" );
 		$differ = array();
 		$equal  = array();
 		foreach ( (array) $rows as $r ) {
-			$new = xrv_cli_video_url( $r->post_name, $single, $use_front );
+			$new = xrvgal_cli_video_url( $r->post_name, $single, $use_front );
 			$row = sprintf( '    post %d: %s  (new permalink %s)', $r->ID, $r->url, $new );
 			if ( untrailingslashit( (string) $r->url ) === untrailingslashit( $new ) ) {
 				$equal[] = $row;
@@ -8590,7 +8810,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12l. Apply: write the plan in the fixed order settings, permalinks, videos, collections ---- */
 
 	/** Execute (or on a dry run only diff) an apply plan; one log record per step. Returns array( changed IDs, failures ). */
-	function xrv_cli_apply_run( $plan, $log, $dry, $include_sync ) {
+	function xrvgal_cli_apply_run( $plan, $log, $dry, $include_sync ) {
 		$changed = array();
 		$fail    = 0;
 		$n       = 0;
@@ -8599,12 +8819,12 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$n++;
 			$fail += ( 'failed' === $entry['status'] ) ? 1 : 0;
 			$log->put( $ref, $entry );
-			xrv_cli_print_entry( $n, $total, $entry );
+			xrvgal_cli_print_entry( $n, $total, $entry );
 		};
 		if ( null !== $plan['settings'] ) {
-			$raw   = xrv_cli_option_raw( 'xrv_settings' );
-			$eff   = xrv_get_settings();
-			$new   = xrv_settings_prepare( $plan['settings'] );
+			$raw   = xrvgal_cli_option_raw( 'xrvgal_settings' );
+			$eff   = xrvgal_get_settings();
+			$new   = xrvgal_settings_prepare( $plan['settings'] );
 			$diffs = array();
 			foreach ( $new as $k => $v ) {
 				$b = array_key_exists( $k, $eff ) ? $eff[ $k ] : null;
@@ -8618,19 +8838,19 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$entry['status']  = 'would-update';
 				$entry['message'] = sprintf( '%d setting(s) would change', count( $diffs ) );
 			} elseif ( $needs ) {
-				$cron = xrv_cli_cron_image();
-				update_option( 'xrv_settings', $new );
+				$cron = xrvgal_cli_cron_image();
+				update_option( 'xrvgal_settings', $new );
 				$entry['status']  = 'updated';
 				$entry['message'] = $diffs ? sprintf( '%d setting(s) changed', count( $diffs ) ) : 'stored settings normalised (no effective change)';
-				if ( ! $include_sync && wp_json_encode( xrv_cli_cron_image() ) !== wp_json_encode( $cron ) ) {
-					xrv_cli_cron_restore( $cron ); // the settings hook re-armed sync; sync is not ours to touch
+				if ( ! $include_sync && wp_json_encode( xrvgal_cli_cron_image() ) !== wp_json_encode( $cron ) ) {
+					xrvgal_cli_cron_restore( $cron ); // the settings hook re-armed sync; sync is not ours to touch
 					$entry['message'] .= '; sync schedule kept as it was';
 				}
 			}
 			$emit( 'settings', $entry );
 		}
 		if ( null !== $plan['permalinks'] ) {
-			$cur   = xrv_permalinks();
+			$cur   = xrvgal_permalinks();
 			$diffs = array();
 			foreach ( array( 'single', 'archive', 'front' ) as $k ) {
 				if ( (string) $cur[ $k ] !== (string) $plan['permalinks'][ $k ] ) {
@@ -8639,7 +8859,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 			$entry = array( 'key' => 'permalinks', 'status' => $diffs ? ( $dry ? 'would-update' : 'updated' ) : 'skipped', 'message' => $diffs ? ( $dry ? 'video URL base would change' : 'video URL base changed; rewrite rules rebuilt' ) : 'unchanged', 'diffs' => $diffs );
 			if ( $diffs && ! $dry ) {
-				$r = xrv_set_permalinks( $plan['permalinks']['single'], $plan['permalinks']['archive'], $plan['permalinks']['front'] );
+				$r = xrvgal_set_permalinks( $plan['permalinks']['single'], $plan['permalinks']['archive'], $plan['permalinks']['front'] );
 				if ( is_wp_error( $r ) ) {
 					$entry['status']  = 'failed';
 					$entry['message'] = $r->get_error_message();
@@ -8649,13 +8869,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		foreach ( $plan['videos'] as $ref => $spec ) {
 			$pid   = (int) $spec['post_id'];
-			$diff  = xrv_cli_diff( $pid, $spec['desired'] );
+			$diff  = xrvgal_cli_diff( $pid, $spec['desired'] );
 			$entry = array( 'key' => $ref, 'status' => 'skipped', 'message' => 'unchanged', 'post_id' => $pid, 'diffs' => $diff['diffs'] );
 			if ( $diff['diffs'] && $dry ) {
 				$entry['status']  = 'would-update';
 				$entry['message'] = sprintf( 'post %d: %d field(s) would change', $pid, count( $diff['diffs'] ) );
 			} elseif ( $diff['diffs'] ) {
-				$entry['warnings'] = xrv_cli_fields_set( $pid, $diff['set'] );
+				$entry['warnings'] = xrvgal_cli_fields_set( $pid, $diff['set'] );
 				$entry['before']   = $diff['before'];
 				$entry['status']   = 'updated';
 				$entry['message']  = sprintf( 'post %d: %d field(s) changed', $pid, count( $diff['diffs'] ) );
@@ -8665,7 +8885,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		foreach ( $plan['collections'] as $slug => $c ) {
 			$ref   = 'collection:' . $slug;
-			$entry = xrv_cli_collection_upsert( $c, array(
+			$entry = xrvgal_cli_collection_upsert( $c, array(
 				'dry_run' => $dry,
 				'run_id'  => $log->data['run_id'],
 				'intent'  => function ( $e ) use ( $log, $ref ) {
@@ -8678,7 +8898,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$emit( $ref, $entry );
 		}
 		if ( ! $dry ) {
-			xrv_cli_purge_caches();
+			xrvgal_cli_purge_caches();
 		}
 		return array( $changed, $fail );
 	}
@@ -8686,7 +8906,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12m. Rollback of an apply: exact restore of the pre-image ---- */
 
 	/** Restore an apply's pre-image. Returns array( changed post IDs, problem count ). */
-	function xrv_cli_rollback_apply( $src, $rb, $force, $dry ) {
+	function xrvgal_cli_rollback_apply( $src, $rb, $force, $dry ) {
 		$pre  = isset( $src->data['preimage'] ) && is_array( $src->data['preimage'] ) ? $src->data['preimage'] : null;
 		$post = isset( $src->data['postimage'] ) && is_array( $src->data['postimage'] ) ? $src->data['postimage'] : null;
 		if ( ! $pre ) {
@@ -8697,8 +8917,8 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		foreach ( (array) $pre['videos'] as $ref => $v ) {
 			$refs[ $ref ] = (int) $v['post_id'];
 		}
-		$now = xrv_cli_apply_capture( $slugs, $refs );
-		$since = $post ? xrv_cli_image_diff( $now, $post, true ) : array( 'post-apply image missing (the apply did not finish)' );
+		$now = xrvgal_cli_apply_capture( $slugs, $refs );
+		$since = $post ? xrvgal_cli_image_diff( $now, $post, true ) : array( 'post-apply image missing (the apply did not finish)' );
 		if ( $since ) {
 			WP_CLI::log( 'Changed since the apply: ' . implode( ', ', $since ) );
 			if ( ! $force ) {
@@ -8708,13 +8928,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			}
 			WP_CLI::warning( 'Overwriting those changes because of --force.' );
 		}
-		$todo  = xrv_cli_image_diff( $now, $pre, true );
+		$todo  = xrvgal_cli_image_diff( $now, $pre, true );
 		$total = count( $todo );
 		if ( $dry ) {
 			foreach ( $todo as $i => $p ) {
 				$e = array( 'key' => $p, 'status' => 'would-restore', 'message' => 'differs from the pre-image' );
 				$rb->put( $p, $e );
-				xrv_cli_print_entry( $i + 1, $total, $e );
+				xrvgal_cli_print_entry( $i + 1, $total, $e );
 			}
 			return array( array(), 0 );
 		}
@@ -8723,11 +8943,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		$emit    = function ( $p, $e ) use ( $rb, &$n, $total ) {
 			$n++;
 			$rb->put( $p, $e );
-			xrv_cli_print_entry( $n, max( $n, $total ), $e );
+			xrvgal_cli_print_entry( $n, max( $n, $total ), $e );
 		};
-		foreach ( array( 'xrv_settings', 'xrv_permalinks' ) as $name ) {
+		foreach ( array( 'xrvgal_settings', 'xrvgal_permalinks' ) as $name ) {
 			if ( in_array( 'options.' . $name, $todo, true ) ) {
-				xrv_cli_option_restore( $name, $pre['options'][ $name ] );
+				xrvgal_cli_option_restore( $name, $pre['options'][ $name ] );
 				$emit( 'options.' . $name, array( 'key' => 'options.' . $name, 'status' => 'restored', 'message' => empty( $pre['options'][ $name ]['exists'] ) ? 'deleted (absent before the apply)' : 'raw value restored' ) );
 			}
 		}
@@ -8736,7 +8956,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				continue;
 			}
 			$pid  = (int) $v['post_id'];
-			$errs = get_post( $pid ) ? xrv_cli_fields_set( $pid, (array) $v['fields'] ) : array( 'post no longer exists' );
+			$errs = get_post( $pid ) ? xrvgal_cli_fields_set( $pid, (array) $v['fields'] ) : array( 'post no longer exists' );
 			$emit( 'videos.' . $ref, array( 'key' => $ref, 'status' => $errs ? 'failed' : 'restored', 'message' => $errs ? implode( '; ', $errs ) : sprintf( 'post %d fields restored', $pid ), 'post_id' => $pid ) );
 			$changed[] = $pid;
 		}
@@ -8744,28 +8964,28 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( ! in_array( 'collections.' . $slug, $todo, true ) ) {
 				continue;
 			}
-			$cid = xrv_cli_collection_id( $slug );
+			$cid = xrvgal_cli_collection_id( $slug );
 			if ( empty( $c['exists'] ) ) { // created by the apply: force-delete it, but only if it is the one the apply made
 				$made = isset( $post['collections'][ $slug ]['post_id'] ) ? (int) $post['collections'][ $slug ]['post_id'] : 0;
-				$ours = $cid && ( $cid === $made || (string) get_post_meta( $cid, '_xrv_run_id', true ) === (string) $src->data['run_id'] );
+				$ours = $cid && ( $cid === $made || (string) get_post_meta( $cid, '_xrvgal_run_id', true ) === (string) $src->data['run_id'] );
 				if ( $ours ) {
 					wp_delete_post( $cid, true );
 				}
 				$emit( 'collections.' . $slug, array( 'key' => 'collection:' . $slug, 'status' => $ours ? 'deleted' : 'kept', 'message' => $ours ? sprintf( 'force-deleted collection %d (created by the apply)', $cid ) : 'not created by this apply; left alone', 'post_id' => $cid ) );
 			} else {
 				$cid  = (int) $c['post_id'];
-				$errs = get_post( $cid ) ? xrv_cli_fields_set( $cid, (array) $c['fields'] ) : array( 'collection no longer exists' );
+				$errs = get_post( $cid ) ? xrvgal_cli_fields_set( $cid, (array) $c['fields'] ) : array( 'collection no longer exists' );
 				$emit( 'collections.' . $slug, array( 'key' => 'collection:' . $slug, 'status' => $errs ? 'failed' : 'restored', 'message' => $errs ? implode( '; ', $errs ) : sprintf( 'collection %d restored', $cid ), 'post_id' => $cid ) );
 			}
 			$changed[] = $cid;
 		}
-		if ( wp_json_encode( xrv_cli_cron_image() ) !== wp_json_encode( $pre['cron'] ) ) { // after the options: the settings hook may have re-armed it
-			xrv_cli_cron_restore( $pre['cron'] );
-			$emit( 'cron', array( 'key' => 'cron.xrv_sync_event', 'status' => 'restored', 'message' => $pre['cron']['timestamp'] ? sprintf( 'scheduled at %s UTC (%s)', gmdate( 'Y-m-d H:i:s', (int) $pre['cron']['timestamp'] ), $pre['cron']['recurrence'] ? $pre['cron']['recurrence'] : 'single' ) : 'no sync event (as before)' ) );
+		if ( wp_json_encode( xrvgal_cli_cron_image() ) !== wp_json_encode( $pre['cron'] ) ) { // after the options: the settings hook may have re-armed it
+			xrvgal_cli_cron_restore( $pre['cron'] );
+			$emit( 'cron', array( 'key' => 'cron.xrvgal_sync_event', 'status' => 'restored', 'message' => $pre['cron']['timestamp'] ? sprintf( 'scheduled at %s UTC (%s)', gmdate( 'Y-m-d H:i:s', (int) $pre['cron']['timestamp'] ), $pre['cron']['recurrence'] ? $pre['cron']['recurrence'] : 'single' ) : 'no sync event (as before)' ) );
 		}
-		xrv_rebuild_video_rewrites();
-		xrv_cli_purge_caches();
-		$left = xrv_cli_image_diff( xrv_cli_apply_capture( $slugs, $refs ), $pre );
+		xrvgal_rebuild_video_rewrites();
+		xrvgal_cli_purge_caches();
+		$left = xrvgal_cli_image_diff( xrvgal_cli_apply_capture( $slugs, $refs ), $pre );
 		$rb->data['verify'] = array( 'matches_preimage' => ! $left, 'differences' => $left );
 		WP_CLI::log( $left ? 'Still different from the pre-image: ' . implode( ', ', $left ) : 'Verified: options, collections, videos, sync schedule and rewrite rules match the pre-image.' );
 		return array( $changed, count( $left ) );
@@ -8774,25 +8994,25 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/* ---- 12n. Export: a manifest that `wp xrv apply` accepts ---- */
 
 	/** Build the manifest array (never includes the API key; on-site dedicated URLs become site-relative). */
-	function xrv_cli_export_manifest() {
+	function xrvgal_cli_export_manifest() {
 		global $wpdb;
 		$m = array(
-			'xrv_manifest' => 1,
-			'generator'    => 'XRV ' . ( defined( 'XRV_VERSION' ) ? XRV_VERSION : '' ),
-			'exported'     => xrv_cli_now(),
+			'xrvgal_manifest' => 1,
+			'generator'    => 'XRV ' . ( defined( 'XRVGAL_VERSION' ) ? XRVGAL_VERSION : '' ),
+			'exported'     => xrvgal_cli_now(),
 			'home_url'     => home_url(),
-			'settings'     => xrv_cli_scrub( xrv_get_settings() ),
-			'permalinks'   => xrv_permalinks(),
+			'settings'     => xrvgal_cli_scrub( xrvgal_get_settings() ),
+			'permalinks'   => xrvgal_permalinks(),
 			'collections'  => array(),
 			'videos'       => array(),
 		);
 		// Published collections only: a manifest carries no status and apply creates collections as published,
 		// so exporting a draft would publish it on the target site. (Only published collections render anyway.)
-		$cols = get_posts( array( 'post_type' => 'xrv_collection', 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => array( 'menu_order' => 'ASC', 'ID' => 'ASC' ) ) );
+		$cols = get_posts( array( 'post_type' => 'xrvgal_collection', 'post_status' => 'publish', 'numberposts' => -1, 'orderby' => array( 'menu_order' => 'ASC', 'ID' => 'ASC' ) ) );
 		foreach ( $cols as $c ) {
 			$refs = array();
-			foreach ( array_filter( array_map( 'intval', explode( ',', (string) get_post_meta( $c->ID, '_xrvc_video_ids', true ) ) ) ) as $vid ) {
-				$r = xrv_cli_video_ref( $vid );
+			foreach ( array_filter( array_map( 'intval', explode( ',', (string) get_post_meta( $c->ID, '_xrvgal_c_video_ids', true ) ) ) ) as $vid ) {
+				$r = xrvgal_cli_video_ref( $vid );
 				if ( '' === $r ) {
 					WP_CLI::warning( sprintf( 'collection "%s": post %d has no video ID; left out', $c->post_name, $vid ) );
 					continue;
@@ -8802,22 +9022,22 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$m['collections'][] = array(
 				'slug'    => $c->post_name,
 				'title'   => html_entity_decode( $c->post_title, ENT_QUOTES, 'UTF-8' ),
-				'layout'  => (string) get_post_meta( $c->ID, '_xrvc_layout', true ),
-				'orderby' => (string) get_post_meta( $c->ID, '_xrvc_orderby', true ),
+				'layout'  => (string) get_post_meta( $c->ID, '_xrvgal_c_layout', true ),
+				'orderby' => (string) get_post_meta( $c->ID, '_xrvgal_c_orderby', true ),
 				'videos'  => $refs,
 			);
 		}
 		$ids = $wpdb->get_col( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'xroad_video' AND post_status NOT IN ('trash','auto-draft','inherit') ORDER BY menu_order ASC, ID ASC" );
 		foreach ( (array) $ids as $pid ) {
 			$pid = (int) $pid;
-			$ref = xrv_cli_video_ref( $pid );
+			$ref = xrvgal_cli_video_ref( $pid );
 			if ( '' === $ref ) {
 				continue;
 			}
 			$p     = get_post( $pid );
 			$parts = explode( ':', $ref, 2 );
-			$ded   = (string) get_post_meta( $pid, '_xrv_dedicated_url', true );
-			$pub   = (string) get_post_meta( $pid, '_xrv_published_at', true );
+			$ded   = (string) get_post_meta( $pid, '_xrvgal_dedicated_url', true );
+			$pub   = (string) get_post_meta( $pid, '_xrvgal_published_at', true );
 			if ( preg_match( '/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/', $pub ) ) { // zone-less: stored as UTC
 				$pub = str_replace( ' ', 'T', $pub ) . 'Z';
 			}
@@ -8829,14 +9049,14 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				'post_date'  => $p->post_date,
 				'menu_order' => (int) $p->menu_order,
 				'meta'       => array(
-					'watch_page'    => '0' === (string) get_post_meta( $pid, '_xrv_watch_page', true ) ? '0' : '1',
-					'dedicated_url' => '' === $ded ? null : xrv_cli_relative_url( $ded ),
-					'duration'      => (string) get_post_meta( $pid, '_xrv_duration_iso', true ),
-					'upload'        => (string) get_post_meta( $pid, '_xrv_upload_date', true ),
+					'watch_page'    => '0' === (string) get_post_meta( $pid, '_xrvgal_watch_page', true ) ? '0' : '1',
+					'dedicated_url' => '' === $ded ? null : xrvgal_cli_relative_url( $ded ),
+					'duration'      => (string) get_post_meta( $pid, '_xrvgal_duration_iso', true ),
+					'upload'        => (string) get_post_meta( $pid, '_xrvgal_upload_date', true ),
 					'published_at'  => $pub,
-					'is_short'      => '1' === (string) get_post_meta( $pid, '_xrv_short', true ),
-					'description'   => (string) get_post_meta( $pid, '_xrv_description', true ),
-					'speakers'      => '' === (string) get_post_meta( $pid, '_xrv_speakers', true ) ? null : (string) get_post_meta( $pid, '_xrv_speakers', true ),
+					'is_short'      => '1' === (string) get_post_meta( $pid, '_xrvgal_short', true ),
+					'description'   => (string) get_post_meta( $pid, '_xrvgal_description', true ),
+					'speakers'      => '' === (string) get_post_meta( $pid, '_xrvgal_speakers', true ) ? null : (string) get_post_meta( $pid, '_xrvgal_speakers', true ),
 				),
 			);
 		}
@@ -8850,7 +9070,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/**
 	 * Manage the XRV video library: import, apply a manifest, export, roll back a run.
 	 */
-	class XRV_CLI_Command extends WP_CLI_Command {
+	class XRVGAL_CLI_Command extends WP_CLI_Command {
 
 		/**
 		 * Import videos from a JSON file. Never fetches a URL (no oEmbed, no API, no remote thumbnail).
@@ -8862,7 +9082,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * ## OPTIONS
 		 *
 		 * <file>
-		 * : A JSON array of records, or {"videos":[...]}. Fields: provider (youtube), id, title, slug, post_date ("YYYY-MM-DD HH:MM:SS" site-local), menu_order, watch_page, dedicated_url ("/path/" or absolute http(s); null or "" removes), description (or desc), upload (YYYY-MM-DD), published_at (ISO-8601 with a zone), duration (ISO-8601, e.g. PT12M30S), is_short, poster_id (existing image attachment) or poster_path (local image file), terms ({"xrv_series":[],"xrv_audience":[],"xrv_topic":[]} by name).
+		 * : A JSON array of records, or {"videos":[...]}. Fields: provider (youtube), id, title, slug, post_date ("YYYY-MM-DD HH:MM:SS" site-local), menu_order, watch_page, dedicated_url ("/path/" or absolute http(s); null or "" removes), description (or desc), upload (YYYY-MM-DD), published_at (ISO-8601 with a zone), duration (ISO-8601, e.g. PT12M30S), is_short, poster_id (existing image attachment) or poster_path (local image file), terms ({"xrvgal_series":[],"xrvgal_audience":[],"xrvgal_topic":[]} by name).
 		 *
 		 * [--status=<status>]
 		 * : Status for CREATED videos; updates never change status. Default: draft.
@@ -8890,7 +9110,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * : Stop cleanly between records after n seconds; 0 = no limit. Default: 420.
 		 *
 		 * [--log=<path>]
-		 * : Run-log file or directory. Default: wp-content/xrv-runs/.
+		 * : Run-log file or directory. Default: wp-content/uploads/xrv-video-gallery/runs/.
 		 *
 		 * [--dry-run]
 		 * : Validate and print per-field diffs (field, before, after); write nothing but a run log marked dry_run.
@@ -8899,12 +9119,12 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 *
 		 *     wp xrv import videos.json --dry-run --user=admin
 		 *     wp xrv import videos.json --status=draft --limit=20 --user=admin
-		 *     wp xrv import videos.json --resume=wp-content/xrv-runs/xrv-import-20261001-120000-0123456789abcdef.json --user=admin
+		 *     wp xrv import videos.json --resume=wp-content/uploads/xrv-video-gallery/runs/xrv-import-20261001-120000-0123456789abcdef.json --user=admin
 		 *
 		 * @when after_wp_load
 		 */
 		public function import( $args, $assoc ) {
-			xrv_cli_require_admin();
+			xrvgal_cli_require_admin();
 			$t0     = microtime( true );
 			$dry    = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'dry-run', false );
 			$resume = isset( $assoc['resume'] ) ? (string) $assoc['resume'] : '';
@@ -8914,7 +9134,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( false === $file ) {
 				WP_CLI::error( 'Import file not found: ' . $args[0] );
 			}
-			$data    = xrv_cli_read_json( $file, 'Import file' );
+			$data    = xrvgal_cli_read_json( $file, 'Import file' );
 			$records = ( isset( $data['videos'] ) && is_array( $data['videos'] ) ) ? $data['videos'] : $data;
 			if ( ! wp_is_numeric_array( $records ) ) {
 				WP_CLI::error( 'Expected a JSON array of records or {"videos":[...]}.' );
@@ -8926,7 +9146,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				if ( $dry ) {
 					WP_CLI::error( '--resume cannot be combined with --dry-run.' );
 				}
-				$log = XRV_CLI_Log::open( $resume );
+				$log = XRVGAL_CLI_Log::open( $resume );
 				$d   = $log->data;
 				if ( 'import' !== $d['kind'] || ! empty( $d['dry_run'] ) ) {
 					WP_CLI::error( 'That run log is not a (non-dry-run) import log.' );
@@ -8944,35 +9164,35 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 						WP_CLI::warning( sprintf( '--%s=%s ignored: a resumed run keeps its original --%s=%s.', $k, $assoc[ $k ], $k, $was ) );
 					}
 				}
-				xrv_cli_lock( $d['run_id'], 'import' );
+				xrvgal_cli_lock( $d['run_id'], 'import' );
 				$log->data['state']     = 'running';
 				$log->data['finished']  = null;
-				$log->data['resumes'][] = array( 'at' => xrv_cli_now(), 'assoc' => $assoc );
+				$log->data['resumes'][] = array( 'at' => xrvgal_cli_now(), 'assoc' => $assoc );
 				$log->save();
 				WP_CLI::log( sprintf( 'Resuming run %s. Run log: %s', $d['run_id'], $log->path ) );
 			} else {
 				$status      = isset( $assoc['status'] ) ? $assoc['status'] : 'draft';
 				$on_existing = isset( $assoc['on-existing'] ) ? $assoc['on-existing'] : 'skip';
-				$run_id      = XRV_CLI_Log::new_id();
+				$run_id      = XRVGAL_CLI_Log::new_id();
 				if ( ! $dry ) {
-					xrv_cli_lock( $run_id, 'import' );
+					xrvgal_cli_lock( $run_id, 'import' );
 				}
-				$log = XRV_CLI_Log::start( 'import', 'import', array( $file ), $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '', $run_id );
+				$log = XRVGAL_CLI_Log::start( 'import', 'import', array( $file ), $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '', $run_id );
 				$log->data['source']  = array( 'file' => $file, 'sha1' => $sha, 'records' => count( $records ) );
 				$log->data['options'] = array( 'status' => $status, 'on_existing' => $on_existing );
 				$log->save();
 			}
-			list( $dupes, $slugs ) = xrv_cli_import_prepass( $records );
+			list( $dupes, $slugs ) = xrvgal_cli_import_prepass( $records );
 			$ctx = array( 'dry_run' => $dry, 'status' => $status, 'on_existing' => $on_existing, 'run_id' => $log->data['run_id'], 'base_dir' => dirname( $file ), 'dupes' => $dupes, 'file_slugs' => $slugs );
 			$o   = array( 'records' => $records, 'total' => count( $records ), 'limit' => $limit, 'max_seconds' => $max_s, 't0' => $t0, 'dry_run' => $dry );
-			list( $processed, $failed, $stopped, $changed ) = xrv_cli_import_loop( $log, $ctx, $o );
+			list( $processed, $failed, $stopped, $changed ) = xrvgal_cli_import_loop( $log, $ctx, $o );
 
-			$log->finish( $stopped ? 'stopped' : 'complete', array( 'summary' => xrv_cli_log_counts( $log ) ) );
+			$log->finish( $stopped ? 'stopped' : 'complete', array( 'summary' => xrvgal_cli_log_counts( $log ) ) );
 			if ( ! $dry && $changed ) {
-				do_action( 'xrv_library_changed', array_values( array_unique( $changed ) ) );
+				do_action( 'xrvgal_library_changed', array_values( array_unique( $changed ) ) );
 			}
 			if ( ! $dry ) {
-				xrv_lock_release( $log->data['run_id'] );
+				xrvgal_lock_release( $log->data['run_id'] );
 			}
 			$sum = array();
 			foreach ( $log->data['summary'] as $s => $c ) {
@@ -8981,11 +9201,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			WP_CLI::log( sprintf( 'This invocation: %d record(s) processed. Whole run: %s.', $processed, $sum ? implode( ', ', $sum ) : 'nothing yet' ) );
 			WP_CLI::log( 'Run log: ' . $log->path );
 			if ( 'lock' === $stopped ) {
-				WP_CLI::error( 'Lost the library lock (another writer took it over); stopped between records. Resume with: ' . xrv_cli_resume_cmd( $file, $log, $assoc ) );
+				WP_CLI::error( 'Lost the library lock (another writer took it over); stopped between records. Resume with: ' . xrvgal_cli_resume_cmd( $file, $log, $assoc ) );
 			}
 			if ( $stopped && ! $dry ) {
 				WP_CLI::log( sprintf( 'Stopped (%s) between records. Resume with:', 'time' === $stopped ? 'time budget reached' : '--limit reached' ) );
-				WP_CLI::log( '  ' . xrv_cli_resume_cmd( $file, $log, $assoc ) );
+				WP_CLI::log( '  ' . xrvgal_cli_resume_cmd( $file, $log, $assoc ) );
 			}
 			if ( $failed ) {
 				WP_CLI::error( sprintf( '%d record(s) failed validation or writing; details above and in the run log.', $failed ) );
@@ -9023,16 +9243,16 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 *
 		 * ## EXAMPLES
 		 *
-		 *     wp xrv rollback wp-content/xrv-runs/xrv-import-20261001-120000-0123456789abcdef.json --dry-run --user=admin
-		 *     wp xrv rollback wp-content/xrv-runs/xrv-apply-20261001-130000-fedcba9876543210.json --user=admin
+		 *     wp xrv rollback wp-content/uploads/xrv-video-gallery/runs/xrv-import-20261001-120000-0123456789abcdef.json --dry-run --user=admin
+		 *     wp xrv rollback wp-content/uploads/xrv-video-gallery/runs/xrv-apply-20261001-130000-fedcba9876543210.json --user=admin
 		 *
 		 * @when after_wp_load
 		 */
 		public function rollback( $args, $assoc ) {
-			xrv_cli_require_admin();
+			xrvgal_cli_require_admin();
 			$dry   = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'dry-run', false );
 			$force = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'force', false );
-			$src   = XRV_CLI_Log::open( $args[0] );
+			$src   = XRVGAL_CLI_Log::open( $args[0] );
 			$kind  = (string) $src->data['kind'];
 			if ( ! in_array( $kind, array( 'import', 'collection', 'apply', 'handover' ), true ) ) {
 				WP_CLI::error( sprintf( 'A "%s" log cannot be rolled back (import, collection, apply and handover logs can).', $kind ) );
@@ -9046,31 +9266,31 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				}
 				WP_CLI::warning( 'home_url differs from the log; continuing because of --force.' );
 			}
-			$run_id = XRV_CLI_Log::new_id();
+			$run_id = XRVGAL_CLI_Log::new_id();
 			if ( ! $dry ) {
-				xrv_cli_lock( $run_id, 'rollback' );
+				xrvgal_cli_lock( $run_id, 'rollback' );
 			}
 			// 2.12.1: --log, else beside the log being undone (a run kept out of the web root stays out of it).
 			$rb_dir = isset( $assoc['log'] ) ? (string) $assoc['log'] : trailingslashit( dirname( $src->path ) );
-			$rb     = XRV_CLI_Log::start( 'rollback', 'rollback', array( $src->path ), $assoc, $dry, $rb_dir, $run_id );
+			$rb     = XRVGAL_CLI_Log::start( 'rollback', 'rollback', array( $src->path ), $assoc, $dry, $rb_dir, $run_id );
 			$rb->data['of'] = array( 'run_id' => $src->data['run_id'], 'kind' => $kind, 'log' => $src->path );
 			$rb->save();
 			if ( 'apply' === $kind ) {
-				list( $changed, $problems ) = xrv_cli_rollback_apply( $src, $rb, $force, $dry );
+				list( $changed, $problems ) = xrvgal_cli_rollback_apply( $src, $rb, $force, $dry );
 			} else {
-				list( $changed, $problems ) = xrv_cli_rollback_run( $src, $rb, $force, $dry );
+				list( $changed, $problems ) = xrvgal_cli_rollback_run( $src, $rb, $force, $dry );
 			}
-			$rb->finish( $problems ? 'partial' : 'complete', array( 'summary' => xrv_cli_log_counts( $rb ) ) );
+			$rb->finish( $problems ? 'partial' : 'complete', array( 'summary' => xrvgal_cli_log_counts( $rb ) ) );
 			if ( ! $dry ) {
-				$src->data['rolled_back'][] = array( 'at' => xrv_cli_now(), 'by' => $rb->path, 'state' => $rb->data['state'] );
+				$src->data['rolled_back'][] = array( 'at' => xrvgal_cli_now(), 'by' => $rb->path, 'state' => $rb->data['state'] );
 				$src->save();
 				if ( $changed && 'handover' === $kind ) {
-					xrv_cli_purge_caches(); // the addresses changed hands again
+					xrvgal_cli_purge_caches(); // the addresses changed hands again
 				}
 				if ( $changed ) {
-					do_action( 'xrv_library_changed', array_values( array_unique( array_map( 'intval', $changed ) ) ) );
+					do_action( 'xrvgal_library_changed', array_values( array_unique( array_map( 'intval', $changed ) ) ) );
 				}
-				xrv_lock_release( $run_id );
+				xrvgal_lock_release( $run_id );
 			}
 			WP_CLI::log( 'Run log: ' . $rb->path );
 			if ( $problems ) {
@@ -9083,10 +9303,10 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * Apply a manifest (the file `wp xrv export` writes is valid input) in one process, in the order
 		 * settings, permalinks, videos, collections; then flush caches (and WP Engine's, when present).
 		 *
-		 * The pre-image (raw xrv_settings, raw xrv_permalinks or "absent", each touched collection and video,
+		 * The pre-image (raw xrvgal_settings, raw xrvgal_permalinks or "absent", each touched collection and video,
 		 * the sync schedule) is written to the run log BEFORE any write, and the post-apply image after, so
 		 * `wp xrv rollback <log>` can restore exactly and detect later edits. Settings go through
-		 * xrv_settings_prepare(); sync_* keys are left alone unless --include-sync. Videos patch only status,
+		 * xrvgal_settings_prepare(); sync_* keys are left alone unless --include-sync. Videos patch only status,
 		 * dedicated_url (null or "" deletes it), watch_page, menu_order and post_date. A URL base change must
 		 * be named in --sections AND confirmed with --confirm-urls after reading the shadow report.
 		 * Run with the global --user=<admin> flag. Takes the shared library lock.
@@ -9106,7 +9326,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * : Also apply the sync_* settings (channel auto-sync).
 		 *
 		 * [--log=<path>]
-		 * : Run-log file or directory. Default: wp-content/xrv-runs/.
+		 * : Run-log file or directory. Default: wp-content/uploads/xrv-video-gallery/runs/.
 		 *
 		 * [--dry-run]
 		 * : Print the per-field diffs and the URL report; write nothing but a run log marked dry_run.
@@ -9119,7 +9339,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * @when after_wp_load
 		 */
 		public function apply( $args, $assoc ) {
-			xrv_cli_require_admin();
+			xrvgal_cli_require_admin();
 			$dry     = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'dry-run', false );
 			$confirm = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'confirm-urls', false );
 			$sync    = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'include-sync', false );
@@ -9127,13 +9347,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( false === $path ) {
 				WP_CLI::error( 'Manifest not found: ' . $args[0] );
 			}
-			$m        = xrv_cli_read_json( $path, 'Manifest' );
+			$m        = xrvgal_cli_read_json( $path, 'Manifest' );
 			$sections = array_values( array_unique( array_filter( array_map( 'trim', explode( ',', strtolower( isset( $assoc['sections'] ) ? (string) $assoc['sections'] : 'settings,collections' ) ) ) ) ) );
 			$bad      = array_diff( $sections, array( 'settings', 'collections', 'permalinks', 'videos' ) );
 			if ( $bad || ! $sections ) {
 				WP_CLI::error( 'Unknown --sections value(s): ' . implode( ', ', $bad ) . '. Use settings, collections, permalinks, videos.' );
 			}
-			list( $errors, $warnings, $plan ) = xrv_cli_apply_plan( $m, $sections, $sync );
+			list( $errors, $warnings, $plan ) = xrvgal_cli_apply_plan( $m, $sections, $sync );
 			foreach ( $warnings as $w ) {
 				WP_CLI::warning( $w );
 			}
@@ -9144,9 +9364,9 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				WP_CLI::error( sprintf( '%d error(s) in the manifest; nothing was written.', count( $errors ) ) );
 			}
 			$report = null;
-			$cur    = xrv_permalinks();
+			$cur    = xrvgal_permalinks();
 			if ( null !== $plan['permalinks'] && ( $cur['single'] !== $plan['permalinks']['single'] || $cur['archive'] !== $plan['permalinks']['archive'] || (int) $cur['front'] !== $plan['permalinks']['front'] ) ) {
-				$report = xrv_cli_permalink_report( $plan['permalinks']['single'], $plan['permalinks']['archive'], $plan['permalinks']['front'] );
+				$report = xrvgal_cli_permalink_report( $plan['permalinks']['single'], $plan['permalinks']['archive'], $plan['permalinks']['front'] );
 				WP_CLI::log( sprintf( 'URL base change report (%d shadow finding(s)):', $report['shadow'] ) );
 				foreach ( $report['lines'] as $line ) {
 					WP_CLI::log( '  ' . $line );
@@ -9162,28 +9382,28 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			foreach ( $plan['videos'] as $ref => $spec ) {
 				$refs[ $ref ] = $spec['post_id'];
 			}
-			$run_id = XRV_CLI_Log::new_id();
+			$run_id = XRVGAL_CLI_Log::new_id();
 			if ( ! $dry ) {
-				xrv_cli_lock( $run_id, 'apply' );
+				xrvgal_cli_lock( $run_id, 'apply' );
 			}
-			$log = XRV_CLI_Log::start( 'apply', 'apply', array( $path ), $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '', $run_id );
+			$log = XRVGAL_CLI_Log::start( 'apply', 'apply', array( $path ), $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '', $run_id );
 			$log->data['sections']   = $sections;
 			$log->data['manifest']   = array( 'file' => $path, 'sha1' => sha1_file( $path ) );
 			$log->data['url_report'] = $report;
 			$log->data['targets']    = array( 'collections' => array_keys( $plan['collections'] ), 'videos' => $refs );
-			$log->data['preimage']   = xrv_cli_apply_capture( array_keys( $plan['collections'] ), $refs );
+			$log->data['preimage']   = xrvgal_cli_apply_capture( array_keys( $plan['collections'] ), $refs );
 			$log->save(); // the pre-image is on disk before the first write
 			WP_CLI::log( 'Pre-image saved.' );
-			list( $changed, $fail ) = xrv_cli_apply_run( $plan, $log, $dry, $sync );
+			list( $changed, $fail ) = xrvgal_cli_apply_run( $plan, $log, $dry, $sync );
 			if ( ! $dry ) {
-				$log->data['postimage'] = xrv_cli_apply_capture( array_keys( $plan['collections'] ), $refs );
+				$log->data['postimage'] = xrvgal_cli_apply_capture( array_keys( $plan['collections'] ), $refs );
 			}
-			$log->finish( $fail ? 'partial' : 'complete', array( 'summary' => xrv_cli_log_counts( $log ) ) );
+			$log->finish( $fail ? 'partial' : 'complete', array( 'summary' => xrvgal_cli_log_counts( $log ) ) );
 			if ( ! $dry ) {
 				if ( $changed ) {
-					do_action( 'xrv_library_changed', array_values( array_unique( $changed ) ) );
+					do_action( 'xrvgal_library_changed', array_values( array_unique( $changed ) ) );
 				}
-				xrv_lock_release( $run_id );
+				xrvgal_lock_release( $run_id );
 			}
 			WP_CLI::log( 'Run log (holds the pre-image for `wp xrv rollback`): ' . $log->path );
 			if ( $fail ) {
@@ -9206,7 +9426,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * : Print the counts; write no manifest.
 		 *
 		 * [--log=<path>]
-		 * : Run-log file or directory. Default: wp-content/xrv-runs/.
+		 * : Run-log file or directory. Default: wp-content/uploads/xrv-video-gallery/runs/.
 		 *
 		 * ## EXAMPLES
 		 *
@@ -9217,11 +9437,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		public function export( $args, $assoc ) {
 			$dry  = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'dry-run', false );
 			$file = (string) $assoc['file'];
-			$m    = xrv_cli_export_manifest();
-			$log  = XRV_CLI_Log::start( 'export', 'export', $args, $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '' );
+			$m    = xrvgal_cli_export_manifest();
+			$log  = XRVGAL_CLI_Log::start( 'export', 'export', $args, $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '' );
 			$sum  = sprintf( '%d setting(s), permalinks single "%s" archive "%s", %d collection(s), %d video(s)', count( $m['settings'] ), $m['permalinks']['single'], $m['permalinks']['archive'], count( $m['collections'] ), count( $m['videos'] ) );
 			if ( ! $dry ) {
-				$json = wp_json_encode( xrv_cli_scrub( $m ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
+				$json = wp_json_encode( xrvgal_cli_scrub( $m ), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE );
 				$tmp  = $file . '.tmp' . getmypid();
 				if ( false === $json || false === file_put_contents( $tmp, $json . "\n" ) || ! rename( $tmp, $file ) ) { // phpcs:ignore WordPress.WP.AlternativeFunctions.rename_rename -- WP-CLI only; an atomic replace beside the file
 					wp_delete_file( $tmp );
@@ -9238,7 +9458,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 *
 		 * A video whose dedicated URL is its own address has not been handed over: the page that lives
 		 * there today (an old post) keeps serving it and XRV steps aside. Handing over removes the
-		 * dedicated URL (remembered in _xrv_handover_from), so XRV serves the address from the next request;
+		 * dedicated URL (remembered in _xrvgal_handover_from), so XRV serves the address from the next request;
 		 * --to=old puts it back. A dedicated URL that points somewhere else is handled the same way: handing
 		 * over stops that redirect. Purges the object cache (and WP Engine's caches) after a real run.
 		 * Run with the global --user=<admin> flag. Takes the shared library lock and writes a run log
@@ -9266,7 +9486,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * : Also hand over videos whose watch page is off (their address then redirects home).
 		 *
 		 * [--log=<path>]
-		 * : Run-log file or directory. Default: wp-content/xrv-runs/.
+		 * : Run-log file or directory. Default: wp-content/uploads/xrv-video-gallery/runs/.
 		 *
 		 * [--dry-run]
 		 * : Print what would change; write nothing but a run log marked dry_run.
@@ -9281,7 +9501,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * @when after_wp_load
 		 */
 		public function handover( $args, $assoc ) {
-			xrv_cli_require_admin();
+			xrvgal_cli_require_admin();
 			$dry = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'dry-run', false );
 			$all = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'all', false );
 			$force = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'force', false );
@@ -9300,7 +9520,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 					'post_status' => array( 'publish', 'draft', 'pending', 'private', 'future' ),
 					'numberposts' => -1,
 					'fields'      => 'ids',
-					'meta_key'    => ( 'xrv' === $to ) ? '_xrv_dedicated_url' : '_xrv_handover_from',
+					'meta_key'    => ( 'xrv' === $to ) ? '_xrvgal_dedicated_url' : '_xrvgal_handover_from',
 					'orderby'     => 'ID',
 					'order'       => 'ASC',
 				) );
@@ -9309,12 +9529,12 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 					if ( '' === trim( $ref ) ) {
 						continue;
 					}
-					$p = xrv_cli_parse_ref( $ref );
+					$p = xrvgal_cli_parse_ref( $ref );
 					if ( is_wp_error( $p ) ) {
 						$errors[] = $p->get_error_message();
 						continue;
 					}
-					$found = array_values( array_filter( xrv_cli_find_videos( $p[0], $p[1] ), function ( $id ) {
+					$found = array_values( array_filter( xrvgal_cli_find_videos( $p[0], $p[1] ), function ( $id ) {
 						return 'trash' !== get_post_status( $id );
 					} ) );
 					if ( ! $found ) {
@@ -9335,11 +9555,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				WP_CLI::success( 'Nothing to hand ' . ( 'xrv' === $to ? 'over.' : 'back.' ) );
 				return;
 			}
-			$run_id = XRV_CLI_Log::new_id();
+			$run_id = XRVGAL_CLI_Log::new_id();
 			if ( ! $dry ) {
-				xrv_cli_lock( $run_id, 'handover' );
+				xrvgal_cli_lock( $run_id, 'handover' );
 			}
-			$log     = XRV_CLI_Log::start( 'handover', 'handover', $args, $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '', $run_id );
+			$log     = XRVGAL_CLI_Log::start( 'handover', 'handover', $args, $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '', $run_id );
 			$log->data['to'] = $to;
 			$total   = count( $targets );
 			$changed = array();
@@ -9352,22 +9572,22 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				'draft'    => 'still a draft: the page at its address serves it until it is published',
 			);
 			foreach ( $targets as $i => $pid ) {
-				$ref  = xrv_cli_video_ref( $pid );
+				$ref  = xrvgal_cli_video_ref( $pid );
 				$ref  = '' !== $ref ? $ref : 'post:' . $pid;
-				$ded  = xrv_cli_field_get( $pid, 'meta._xrv_dedicated_url' );
-				$from = xrv_cli_field_get( $pid, 'meta._xrv_handover_from' );
+				$ded  = xrvgal_cli_field_get( $pid, 'meta._xrvgal_dedicated_url' );
+				$from = xrvgal_cli_field_get( $pid, 'meta._xrvgal_handover_from' );
 				$e    = array( 'key' => $ref, 'post_id' => $pid, 'status' => 'skipped', 'message' => '', 'warnings' => array() );
 				$want = array();
 				if ( 'xrv' === $to ) {
 					if ( null === $ded || '' === $ded ) {
 						$e['message'] = 'already handed over (no dedicated URL)';
-					} elseif ( '0' === (string) get_post_meta( $pid, '_xrv_watch_page', true ) && ! $force ) {
+					} elseif ( '0' === (string) get_post_meta( $pid, '_xrvgal_watch_page', true ) && ! $force ) {
 						$e['message'] = 'kept: its watch page is off, so XRV would redirect this address home. Turn the watch page on first, or pass --force';
 					} else {
-						$want = array( 'meta._xrv_dedicated_url' => null, 'meta._xrv_handover_from' => $ded );
+						$want = array( 'meta._xrvgal_dedicated_url' => null, 'meta._xrvgal_handover_from' => $ded );
 					}
 				} elseif ( null !== $from && '' !== $from ) {
-					$want = array( 'meta._xrv_dedicated_url' => $from, 'meta._xrv_handover_from' => null );
+					$want = array( 'meta._xrvgal_dedicated_url' => $from, 'meta._xrvgal_handover_from' => null );
 				} elseif ( null !== $ded && '' !== $ded ) {
 					$e['message'] = 'already with the old page (it has a dedicated URL)';
 				} else {
@@ -9375,42 +9595,42 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 					$e['message'] = 'no earlier address recorded for this video; undo with `wp xrv rollback <handover log>` instead';
 				}
 				if ( $want ) {
-					$d          = xrv_cli_diff( $pid, $want );
+					$d          = xrvgal_cli_diff( $pid, $want );
 					$e['diffs'] = $d['diffs'];
 					if ( $dry ) {
 						$e['status']  = 'would-update';
-						$e['message'] = 'xrv' === $to ? 'would hand the address to XRV' : 'would hand the address back to ' . xrv_cli_relative_url( $from );
+						$e['message'] = 'xrv' === $to ? 'would hand the address to XRV' : 'would hand the address back to ' . xrvgal_cli_relative_url( $from );
 					} else {
-						$errs = xrv_cli_fields_set( $pid, $d['set'] );
+						$errs = xrvgal_cli_fields_set( $pid, $d['set'] );
 						$e['status']   = $errs ? 'failed' : 'updated';
 						$e['before']   = $d['before'];
 						$e['after']    = $d['set'];
 						$e['warnings'] = array_merge( $e['warnings'], $errs );
 						$changed[]     = $pid;
-						xrv_lock_heartbeat( $run_id );
+						xrvgal_lock_heartbeat( $run_id );
 					}
 				}
 				if ( 'publish' !== get_post_status( $pid ) && 'xrv' === $to ) {
 					$e['warnings'][] = 'not published yet: XRV serves the address once the video is published';
 				}
 				if ( ! $dry && 'failed' !== $e['status'] ) {
-					$st = xrv_address_state( $pid );
+					$st = xrvgal_address_state( $pid );
 					$e['address'] = $st;
-					$e['message'] = trim( $e['message'] . '; now ' . sprintf( $labels[ $st['state'] ], xrv_cli_relative_url( $st['to'] ) ) . ' (' . xrv_cli_relative_url( $st['url'] ) . ')', '; ' );
+					$e['message'] = trim( $e['message'] . '; now ' . sprintf( $labels[ $st['state'] ], xrvgal_cli_relative_url( $st['to'] ) ) . ' (' . xrvgal_cli_relative_url( $st['url'] ) . ')', '; ' );
 				}
 				if ( 'failed' === $e['status'] ) {
 					$fails++;
 				}
 				$log->put( $ref, $e );
-				xrv_cli_print_entry( $i + 1, $total, $e );
+				xrvgal_cli_print_entry( $i + 1, $total, $e );
 			}
-			$log->finish( $fails ? 'partial' : 'complete', array( 'summary' => xrv_cli_log_counts( $log ) ) );
+			$log->finish( $fails ? 'partial' : 'complete', array( 'summary' => xrvgal_cli_log_counts( $log ) ) );
 			if ( ! $dry ) {
 				if ( $changed ) {
-					xrv_cli_purge_caches();
-					do_action( 'xrv_library_changed', $changed );
+					xrvgal_cli_purge_caches();
+					do_action( 'xrvgal_library_changed', $changed );
 				}
-				xrv_lock_release( $run_id );
+				xrvgal_lock_release( $run_id );
 			}
 			WP_CLI::log( 'Run log: ' . $log->path );
 			if ( $fails ) {
@@ -9451,11 +9671,11 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$ids = array();
 			if ( ! empty( $args[0] ) ) {
 				foreach ( explode( ',', (string) $args[0] ) as $ref ) {
-					$p = xrv_cli_parse_ref( $ref );
+					$p = xrvgal_cli_parse_ref( $ref );
 					if ( is_wp_error( $p ) ) {
 						WP_CLI::error( $p->get_error_message() );
 					}
-					$ids = array_merge( $ids, xrv_cli_find_videos( $p[0], $p[1] ) );
+					$ids = array_merge( $ids, xrvgal_cli_find_videos( $p[0], $p[1] ) );
 				}
 				if ( ! $ids ) {
 					WP_CLI::error( 'No XRV video has those IDs.' );
@@ -9472,17 +9692,17 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			$want = isset( $assoc['state'] ) ? strtolower( (string) $assoc['state'] ) : '';
 			$rows = array();
 			foreach ( $posts as $p ) {
-				$st = xrv_address_state( $p->ID );
+				$st = xrvgal_address_state( $p->ID );
 				if ( '' !== $want && $want !== $st['state'] ) {
 					continue;
 				}
 				$rows[] = array(
 					'ID'      => $p->ID,
-					'video'   => xrv_cli_video_ref( $p->ID ),
+					'video'   => xrvgal_cli_video_ref( $p->ID ),
 					'status'  => $p->post_status,
 					'state'   => $st['state'],
-					'address' => xrv_cli_relative_url( $st['url'] ),
-					'to'      => xrv_cli_relative_url( $st['to'] ),
+					'address' => xrvgal_cli_relative_url( $st['url'] ),
+					'to'      => xrvgal_cli_relative_url( $st['to'] ),
 					'title'   => html_entity_decode( get_the_title( $p ), ENT_QUOTES, 'UTF-8' ),
 				);
 			}
@@ -9504,13 +9724,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/**
 	 * Manage XRV collections (named, placeable galleries).
 	 */
-	class XRV_CLI_Collection_Command extends WP_CLI_Command {
+	class XRVGAL_CLI_Collection_Command extends WP_CLI_Command {
 
 		/**
 		 * Create or update a collection by slug (idempotent: an identical second run writes nothing and says so).
 		 *
 		 * The collection is published (the type is non-public) with an explicit post_name, and afterwards
-		 * get_page_by_path( <slug>, OBJECT, 'xrv_collection' ) must resolve to it. Numeric slugs are rejected
+		 * get_page_by_path( <slug>, OBJECT, 'xrvgal_collection' ) must resolve to it. Numeric slugs are rejected
 		 * (the shortcode would read them as a post ID). Unknown video IDs are errors and nothing is written.
 		 * Run with the global --user=<admin> flag. Takes the shared library lock and writes a run log
 		 * (kind "collection") that `wp xrv rollback` can undo.
@@ -9533,7 +9753,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * : Collection title. Default on create: the slug in title case.
 		 *
 		 * [--log=<path>]
-		 * : Run-log file or directory. Default: wp-content/xrv-runs/.
+		 * : Run-log file or directory. Default: wp-content/uploads/xrv-video-gallery/runs/.
 		 *
 		 * [--dry-run]
 		 * : Print per-field diffs; write nothing but a run log marked dry_run.
@@ -9545,7 +9765,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		 * @when after_wp_load
 		 */
 		public function set( $args, $assoc ) {
-			xrv_cli_require_admin();
+			xrvgal_cli_require_admin();
 			$dry  = (bool) \WP_CLI\Utils\get_flag_value( $assoc, 'dry-run', false );
 			$spec = array( 'slug' => $args[0], 'videos' => (string) $assoc['ids'] );
 			foreach ( array( 'layout', 'orderby', 'title' ) as $k ) {
@@ -9553,7 +9773,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 					$spec[ $k ] = true === $assoc[ $k ] ? '' : $assoc[ $k ];
 				}
 			}
-			list( $errors, $warnings, $c ) = xrv_cli_collection_validate( $spec );
+			list( $errors, $warnings, $c ) = xrvgal_cli_collection_validate( $spec );
 			foreach ( $warnings as $w ) {
 				WP_CLI::warning( $w );
 			}
@@ -9563,13 +9783,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				}
 				WP_CLI::error( sprintf( '%d error(s); nothing was written.', count( $errors ) ) );
 			}
-			$run_id = XRV_CLI_Log::new_id();
+			$run_id = XRVGAL_CLI_Log::new_id();
 			if ( ! $dry ) {
-				xrv_cli_lock( $run_id, 'collection set' );
+				xrvgal_cli_lock( $run_id, 'collection set' );
 			}
-			$log = XRV_CLI_Log::start( 'collection', 'collection set', $args, $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '', $run_id );
+			$log = XRVGAL_CLI_Log::start( 'collection', 'collection set', $args, $assoc, $dry, isset( $assoc['log'] ) ? $assoc['log'] : '', $run_id );
 			$ref = 'collection:' . $c['slug'];
-			$out = xrv_cli_collection_upsert( $c, array(
+			$out = xrvgal_cli_collection_upsert( $c, array(
 				'dry_run' => $dry,
 				'run_id'  => $run_id,
 				'intent'  => function ( $entry ) use ( $log, $ref ) {
@@ -9578,13 +9798,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			) );
 			$out['warnings'] = array_merge( $warnings, $out['warnings'] );
 			$log->put( $ref, $out );
-			xrv_cli_print_entry( 1, 1, $out );
-			$log->finish( 'failed' === $out['status'] ? 'failed' : 'complete', array( 'summary' => xrv_cli_log_counts( $log ) ) );
+			xrvgal_cli_print_entry( 1, 1, $out );
+			$log->finish( 'failed' === $out['status'] ? 'failed' : 'complete', array( 'summary' => xrvgal_cli_log_counts( $log ) ) );
 			if ( ! $dry && in_array( $out['status'], array( 'created', 'updated' ), true ) ) {
-				do_action( 'xrv_library_changed', array( (int) $out['post_id'] ) );
+				do_action( 'xrvgal_library_changed', array( (int) $out['post_id'] ) );
 			}
 			if ( ! $dry ) {
-				xrv_lock_release( $run_id );
+				xrvgal_lock_release( $run_id );
 			}
 			WP_CLI::log( 'Run log: ' . $log->path );
 			if ( 'failed' === $out['status'] || ( isset( $out['resolves'] ) && ! $out['resolves'] ) ) {
@@ -9594,8 +9814,8 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 	}
 
-	WP_CLI::add_command( 'xrv', 'XRV_CLI_Command' );
-	WP_CLI::add_command( 'xrv collection', 'XRV_CLI_Collection_Command' );
+	WP_CLI::add_command( 'xrv', 'XRVGAL_CLI_Command' );
+	WP_CLI::add_command( 'xrv collection', 'XRVGAL_CLI_Collection_Command' );
 
 	// XRV-CLI-END
 }

@@ -1,6 +1,6 @@
 # XRV Video Gallery for WordPress
 
-XRV is a free WordPress video gallery plugin by [Crossroad Media](https://crossroad.us). It shows videos from **YouTube, Vimeo, Wistia, Loom, Dailymotion, TikTok and your own MP4 or WebM files** in one gallery. With the default settings, nothing loads from the video host until a visitor presses play.
+XRV is a free WordPress video gallery plugin by [Crossroad Media](https://crossroad.us). It shows videos from **YouTube, Vimeo, Wistia, Loom, TikTok and your own MP4 or WebM files** in one gallery. With the default settings, nothing loads from the video host until a visitor presses play.
 
 **[Download the latest release](https://github.com/crossroad-media/xroad-videos/releases/latest)** · [Changelog](CHANGELOG.md) · [Import guide](IMPORT.md) · [Get help](SUPPORT.md) · [Questions and ideas](mailto:xrv@crossroad.us)
 
@@ -29,17 +29,19 @@ XRV starts every video as an image stored on your own site with a play button on
 - **A video sitemap** of the videos that have their own page.
 - **Local thumbnails.** Posters are saved to your media library, so showing a gallery never calls the host's image servers.
 - **Collections and taxonomies.** Group videos by series, audience and topic, or save an ordered collection.
-- **A block and a shortcode**, with site-wide defaults in Videos → Settings that either one can override.
+- **A block and a shortcode**, with site-wide defaults in XRV Video → Settings that either one can override.
 - **WP-CLI commands** (`wp xrv`) for large moves from another video plugin: dry runs, logs, rollback, and handing over video addresses without changing URLs. See [IMPORT.md](IMPORT.md#8-wp-cli).
 
 Chapter lists, watch tracking beyond the play event, the call to action and the video sitemap are off until you turn them on.
 
 ## Install
 
-1. Download `xroad-videos.zip` from the [latest release](https://github.com/crossroad-media/xroad-videos/releases/latest).
+1. Download `xrv-video-gallery.zip` from the [latest release](https://github.com/crossroad-media/xroad-videos/releases/latest).
 2. In WordPress, go to **Plugins → Add New → Upload Plugin**, choose the zip, then install and activate it.
-3. Go to **Videos → Add New** and paste a video address, or use **Videos → Import** for YouTube.
+3. Go to **XRV Video → Add New** and paste a video address, or use **XRV Video → Import** for YouTube.
 4. Add the **xroad/videos** block or the `[xroad-videos]` shortcode to a page.
+
+Moving from 2.16.0 or earlier (the `xroad-videos` folder)? Install this one beside it and activate it. It switches the old plugin off and copies your settings, videos and collections across. Check the site, then delete the old plugin.
 
 ## Usage
 
@@ -49,7 +51,7 @@ Chapter lists, watch tracking beyond the play event, the call to action and the 
 [xroad-videos series="webinars" columns="3" filter_ui="chips" consent_notice="geo" privacy_url="/privacy-policy/"]
 ```
 
-Block: **xroad/videos** (a PHP-rendered dynamic block that shares the shortcode's render path). Every attribute below is also a block sidebar control, and anything left blank inherits the site-wide default from **Videos → Settings**, which a shortcode or block attribute always overrides.
+Block: **xroad/videos** (a PHP-rendered dynamic block that shares the shortcode's render path). Every attribute below is also a block sidebar control, and anything left blank inherits the site-wide default from **XRV Video → Settings**, which a shortcode or block attribute always overrides.
 
 ### Sources
 
@@ -61,11 +63,10 @@ Editors never pick a provider by hand: paste a URL and the host is detected auto
 | Vimeo | `vimeo.com/...` (including unlisted `vimeo.com/{id}/{hash}`) | title, poster, duration, description |
 | Wistia | a `wistia.com/medias/...` URL | title, poster, duration |
 | Loom | `loom.com/share/...` | title, poster, duration |
-| Dailymotion | `dailymotion.com/video/...` or `dai.ly/...` | title, poster |
 | TikTok | a `tiktok.com/@user/video/...` link (vertical, rendered 9:16) | title, poster |
 | Self-hosted file | a direct `.mp4` or `.webm` URL (pick **Self-hosted file**) | none; set the title and upload a poster yourself |
 
-Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `dnt=1` with no title or byline chrome); **self-hosted files** play in a native `<video>` element, so they make no third-party contact at any point. Galleries can mix sources freely in one grid. The bulk importer and channel sync are YouTube-only.
+Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `dnt=1` with no title or byline chrome); **self-hosted files** play in a native `<video>` element, so they make no third-party contact at any point. Galleries can mix sources freely in one grid. Dailymotion is no longer supported: since February 2026 it refuses players without a Player ID from a Dailymotion account, and XRV doesn't send one. The bulk importer and channel sync are YouTube-only.
 
 **Content and filtering**
 
@@ -102,7 +103,7 @@ Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `d
 |---|---|---|
 | `card_meta` | `full` | Text under each poster: `full` (description + tags), `compact` (description), or `title`. |
 | `card_align` | `auto` | `auto` (grids left, carousels centred), `left`, or `center`. Title, date, description and tags follow it. |
-| `card_date` | `false` | `true` shows the upload date (or the post date) under each title as `<time datetime>`; format with the `xrv_card_date_format` filter. |
+| `card_date` | `false` | `true` shows the upload date (or the post date) under each title as `<time datetime>`; format with the `xrvgal_card_date_format` filter. |
 | `title_play` | `false` | `true` adds a play button beside each card title, at 768px and wider. It opens the same player as the poster, with the same consent rules; the title stays a link to the video page. Never shown on a watch page. |
 | `watch_button` | `false` | `true` adds a full-width "Watch video" button at the bottom of each card, at every screen size. Buttons line up across a row. It opens the same player as the poster, with the same consent rules, and replaces the `title_play` button; the title stays a link to the video page. Corner radius: `--xrv-watch-radius`. Never shown on a watch page. |
 | `desc_chars` | `0` | Trim the visible card description to N characters at a word boundary with "…" (0 = no trim). The lightbox keeps the full text. Screen-reader users also hear only the trimmed text on the card. |
@@ -138,24 +139,24 @@ Site-only settings (no attribute): **Watch page display** (text under the player
 
 | Filter | Purpose |
 |---|---|
-| `xrv_org_id` | Pin the publisher `@id` to your SEO plugin's exact Organization `@id` so the two schema nodes merge instead of competing. |
-| `xrv_seed_terms` | Pre-seed taxonomy terms on activation: return `[ taxonomy => [ slug => name ] ]`. Idempotent. |
-| `xrv_synonym_map` | Extend the keyword index: return `[ term-slug => 'extra search aliases' ]`. |
-| `xrv_video_schema` | Modify a single `VideoObject` node (add `transcript`, `regionsAllowed`, `about`, etc.). |
-| `xrv_list_name` | Override the `CollectionPage` / `ItemList` name. |
-| `xrv_consent_required` | Override the geo consent decision for the current request (force a region, plug in MaxMind, defer to your CMP, and so on). Return `true` to require the consent prompt, `false` to allow one-click play. |
-| `xrv_card_date_format` | The PHP date format of the card date. Default `'F j, Y'`. |
-| `xrv_inline_script_attrs` | Extra attributes for the inline `<script id="xrv-js">`, as `[ name => value ]` (`true` prints a bare attribute), e.g. `[ 'data-no-optimize' => '1', 'nowprocket' => true ]` to keep a "delay JS" optimizer away from the facade. Args: `$attrs, $id`. |
-| `xrv_dedicated_redirect_status` | The status for a video's dedicated-URL redirect. Args: `$status` (the **Dedicated URL redirect** setting, 301 by default), `$post_id`. Clamped to 301 / 302 / 307 / 308. |
-| `xrv_watch_page_off_url` | Where a video with its watch page off redirects. Args: `$url` (`home_url('/')`), `$post_id`. |
-| `xrv_watch_page_off_status` | That redirect's status. Args: `$status` (302), `$post_id`. Clamped to 301 / 302 / 307 / 308; 404 or 410 serve the theme's not-found page with that status instead. |
-| `xrv_poster_sizes` | The `sizes` attribute of card posters. Args: `$sizes` (`'(max-width: 782px) 100vw, 480px'`), `$attachment_id`. |
-| `xrv_single_chrome_css` | The small CSS that hides the theme's byline and featured image on a watch page. Arg: `$css`. |
-| `xrv_video_language` | `inLanguage` on a watch page's VideoObject. Args: `$lang` (`'en'`), `$post_id`. |
-| `xrv_handover_query_vars` | The query vars WordPress serves when XRV steps aside at an address it has not been handed (the old page's). Args: `$alt_vars`, `$xrv_vars`, `$post_id` (0 when no published video has that slug). Return `$xrv_vars` to make XRV serve anyway. |
-| `xrv_lock_stale_after` | Seconds after which a write lock with no heartbeat (a killed sync or WP-CLI run) can be taken over. Default 900. |
+| `xrvgal_org_id` | Pin the publisher `@id` to your SEO plugin's exact Organization `@id` so the two schema nodes merge instead of competing. |
+| `xrvgal_seed_terms` | Pre-seed taxonomy terms on activation: return `[ taxonomy => [ slug => name ] ]`. Idempotent. |
+| `xrvgal_synonym_map` | Extend the keyword index: return `[ term-slug => 'extra search aliases' ]`. |
+| `xrvgal_video_schema` | Modify a single `VideoObject` node (add `transcript`, `regionsAllowed`, `about`, etc.). |
+| `xrvgal_list_name` | Override the `CollectionPage` / `ItemList` name. |
+| `xrvgal_consent_required` | Override the geo consent decision for the current request (force a region, plug in MaxMind, defer to your CMP, and so on). Return `true` to require the consent prompt, `false` to allow one-click play. |
+| `xrvgal_card_date_format` | The PHP date format of the card date. Default `'F j, Y'`. |
+| `xrvgal_inline_script_attrs` | Extra attributes for the inline `<script id="xrvgal-js-after">`, as `[ name => value ]` (`true` prints a bare attribute), e.g. `[ 'data-no-optimize' => '1', 'nowprocket' => true ]` to keep a "delay JS" optimizer away from the facade. Args: `$attrs, $id`. |
+| `xrvgal_dedicated_redirect_status` | The status for a video's dedicated-URL redirect. Args: `$status` (the **Dedicated URL redirect** setting, 301 by default), `$post_id`. Clamped to 301 / 302 / 307 / 308. |
+| `xrvgal_watch_page_off_url` | Where a video with its watch page off redirects. Args: `$url` (`home_url('/')`), `$post_id`. |
+| `xrvgal_watch_page_off_status` | That redirect's status. Args: `$status` (302), `$post_id`. Clamped to 301 / 302 / 307 / 308; 404 or 410 serve the theme's not-found page with that status instead. |
+| `xrvgal_poster_sizes` | The `sizes` attribute of card posters. Args: `$sizes` (`'(max-width: 782px) 100vw, 480px'`), `$attachment_id`. |
+| `xrvgal_single_chrome_css` | The small CSS that hides the theme's byline and featured image on a watch page. Arg: `$css`. |
+| `xrvgal_video_language` | `inLanguage` on a watch page's VideoObject. Args: `$lang` (`'en'`), `$post_id`. |
+| `xrvgal_handover_query_vars` | The query vars WordPress serves when XRV steps aside at an address it has not been handed (the old page's). Args: `$alt_vars`, `$xrvgal_vars`, `$post_id` (0 when no published video has that slug). Return `$xrvgal_vars` to make XRV serve anyway. |
+| `xrvgal_lock_stale_after` | Seconds after which a write lock with no heartbeat (a killed sync or WP-CLI run) can be taken over. Default 900. |
 
-Action: `xrv_library_changed` fires with an array of post IDs after channel sync or a WP-CLI command writes videos (hook a cache purge to it).
+Action: `xrvgal_library_changed` fires with an array of post IDs after channel sync or a WP-CLI command writes videos (hook a cache purge to it).
 
 ## Styling tokens
 
@@ -173,7 +174,7 @@ Every gallery reads these CSS custom properties, so a theme can restyle XRV with
 Example, merging schema with Yoast/Rank Math's Organization node:
 
 ```php
-add_filter( 'xrv_org_id', fn() => 'https://example.com/#organization' );
+add_filter( 'xrvgal_org_id', fn() => 'https://example.com/#organization' );
 ```
 
 ## Verify the privacy guarantee
@@ -188,7 +189,7 @@ If any video-host request or connection happens pre-click with **Warm-up on hove
 
 The gallery is a **click-to-load facade**: every card is a local first-party poster + a play button. With the default settings nothing (no request, cookie, connection, or `localStorage`) reaches the video host until a visitor deliberately clicks. The one opt-in exception is **Warm-up on hover** (`preconnect`), which opens a cookie-free connection when a visitor hovers or tabs to a video; it is off by default since 2.11.0 and never runs while a prompt is required. On click it injects the host's privacy-enhanced player (a `youtube-nocookie.com` iframe for YouTube, `player.vimeo.com` with `dnt=1` for Vimeo, the equivalent for Wistia / Loom / Dailymotion, or a native `<video>` for self-hosted files); **that click is the consent** that loads the embed.
 
-On top of that baseline, the **Consent mode** (Settings → Videos → Settings, or `consent_notice=`) sets how consent is obtained:
+On top of that baseline, the **Consent mode** (XRV Video → Settings, or `consent_notice=`) sets how consent is obtained:
 
 | Mode | `consent_notice` | What the visitor gets | Pre-click contact with the host |
 |---|---|---|---|
@@ -204,7 +205,7 @@ Key points:
 - **The plugin sets no cookies of its own.** The only client-side storage it writes is a first-party `sessionStorage` flag caching the geo decision. That is not a cookie, not an identifier, and it clears on tab close.
 - **Dismissible consent.** The prompt has an `×` and a **"No thanks"** button; declining closes it and loads nothing, so refusing is as easy as accepting.
 - **Zero pre-click contact when gated.** Whenever a prompt is required (Strict for everyone; Global for EU/UK/EEA/CH), the opt-in hover `preconnect` is suppressed too, so the visitor's browser makes no DNS/TLS/HTTP contact with any Google domain until they accept.
-- **Geo detection** reads an edge country header (`CF-IPCountry` / WP Engine / CloudFront) via a cache-safe REST call (`/wp-json/xrv/v1/region`); the page itself stays fully cacheable. With no header present it **fails safe** to showing the prompt to everyone. Override the logic with the `xrv_consent_required` filter.
+- **Geo detection** reads an edge country header (`CF-IPCountry` / WP Engine / CloudFront) via a cache-safe REST call (`/wp-json/xrvgal/v1/region`); the page itself stays fully cacheable. With no header present it **fails safe** to showing the prompt to everyone. Override the logic with the `xrvgal_consent_required` filter.
 - **Scope.** This governs the *video player* only. Other site trackers (analytics, ad tags, consent managers) are independent; gate those at your CMP / Google Consent Mode. The facade also doesn't forward video-viewing data anywhere (relevant to the US VPPA): the `video_play` dataLayer event is first-party; don't wire it to a third party with an identifier.
 - **Not legal advice.** XRV reduces what is shared before a click. It doesn't make a website legally compliant by itself, so check your setup with your own counsel.
 

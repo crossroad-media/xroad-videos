@@ -1,7 +1,9 @@
 # Build artifact — regenerate from source, attach to releases.
-# xroad-videos.zip is THE canonical build; versioned copies are release
+# xrv-video-gallery.zip is THE canonical build; versioned copies are release
 # attachments only (the git tag is the source of truth for provenance).
+xrv-video-gallery.zip
 xroad-videos.zip
+xrv-video-gallery-*.zip
 xroad-videos-*.zip
 /_pkg/
 

@@ -1,10 +1,10 @@
 === XRV Video Gallery ===
 Contributors: crossroadmedia
 Tags: video gallery, youtube, vimeo, video player, privacy
-Requires at least: 6.2
+Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.16.0
+Stable tag: 2.17.0
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -19,7 +19,7 @@ That means there is nothing for your cookie banner to block, so visitors don't g
 = What you get =
 
 * Galleries, a featured carousel, or a library with both
-* YouTube, Vimeo, Wistia, Loom, Dailymotion, TikTok and self-hosted MP4 or WebM in one gallery
+* YouTube, Vimeo, Wistia, Loom, TikTok and self-hosted MP4 or WebM in one gallery
 * Search, filters and sorting that work without reloading the page
 * A page for each video, with chapters and video schema that can include your transcript
 * Import from a YouTube channel or playlist, with or without an API key
@@ -56,7 +56,7 @@ XRV connects to the services below only for the videos you add. There are two ki
 * Vimeo: [terms](https://vimeo.com/terms), [privacy](https://vimeo.com/privacy)
 * Wistia: [terms](https://wistia.com/terms), [privacy](https://wistia.com/privacy)
 * Loom (Atlassian): [terms](https://www.atlassian.com/legal/atlassian-customer-agreement), [privacy](https://www.atlassian.com/legal/privacy-policy)
-* Dailymotion: [terms](https://legal.dailymotion.com/en/terms-of-use/), [privacy](https://legal.dailymotion.com/en/privacy-policy/)
+* Dailymotion, only if you add one of its links (the video won't play without a Dailymotion Player ID, which XRV doesn't send): [terms](https://legal.dailymotion.com/en/terms-of-use/), [privacy](https://legal.dailymotion.com/en/privacy-policy/)
 * TikTok: [terms](https://www.tiktok.com/legal/page/global/terms-of-service/en), [privacy](https://www.tiktok.com/legal/page/us/privacy-policy/en)
 
 Self-hosted videos contact no outside service, unless the file itself is stored somewhere else.
@@ -103,5 +103,5 @@ No. Every feature is included. Crossroad Media offers setup and video SEO work s
 
 == Changelog ==
 
-= 2.16.0 =
+= 2.17.0 =
 * First release on WordPress.org.

@@ -18,9 +18,9 @@ If a change touches rendering, embedding, consent, or preconnect logic, you must
 
 ## Project shape
 
-- **One file does the work.** Almost everything lives in [`xroad-videos.php`](xroad-videos.php). There is **no build step**: no webpack, no npm, no Composer, no Sass. CSS, JS, and the SVG sprite are inlined in PHP and emitted once per request. This is deliberate, so the plugin survives a performance plugin's unused-CSS pass and moves between themes unchanged. Please keep it that way unless you are proposing the build system itself as a discussion first.
-- **Prefixes are namespaced.** PHP functions use `xrv_`, the post type is `xroad_video`, taxonomies are `xrv_series` / `xrv_audience` / `xrv_topic`, the shortcode is `[xroad-videos]`, and the block is `xroad/videos`. Match these.
-- **Provider seam.** Multi-source support routes through one `_xrv_provider` switch and the `xrv_providers()` / `xrv_detect_provider()` helpers. Add new hosts there, not with a parallel render path.
+- **One file does the work.** Almost everything lives in [`xrv-video-gallery.php`](xrv-video-gallery.php). There is **no build step**: no webpack, no npm, no Composer, no Sass. CSS, JS, and the SVG sprite are inlined in PHP and emitted once per request. This is deliberate, so the plugin survives a performance plugin's unused-CSS pass and moves between themes unchanged. Please keep it that way unless you are proposing the build system itself as a discussion first.
+- **Prefixes are namespaced.** PHP functions use `xrvgal_`, the post type is `xroad_video`, taxonomies are `xrvgal_series` / `xrvgal_audience` / `xrvgal_topic`, the shortcode is `[xroad-videos]`, and the block is `xroad/videos`. Match these.
+- **Provider seam.** Multi-source support routes through one `_xrvgal_provider` switch and the `xrvgal_providers()` / `xrvgal_detect_provider()` helpers. Add new hosts there, not with a parallel render path.
 - **Docs are em-dash-free.** The README, this file, and all user-facing copy avoid the em-dash character. Use commas, colons, parentheses, or hyphens. Keep new prose consistent with the existing voice.
 
 ## WordPress and security conventions
@@ -51,14 +51,14 @@ Please describe in the PR exactly what you tested and on what stack (WordPress v
 
 ## Building the install zip
 
-The packaged plugin is attached to releases, not committed (`xroad-videos.zip` is git-ignored). When you build one, do **not** use PowerShell `Compress-Archive`: it writes backslash path separators, which makes WordPress double-nest the folder and refuse the plugin ("Plugin file does not exist"). Build with .NET `ZipArchive` using explicit **forward-slash** entry names so the archive contains `xroad-videos/xroad-videos.php` and friends.
+The packaged plugin is attached to releases, not committed (`xrv-video-gallery.zip` is git-ignored). When you build one, do **not** use PowerShell `Compress-Archive`: it writes backslash path separators, which makes WordPress double-nest the folder and refuse the plugin ("Plugin file does not exist"). Build with .NET `ZipArchive` using explicit **forward-slash** entry names so the archive contains `xrv-video-gallery/xrv-video-gallery.php` and friends.
 
 ## Commits, branches, and pull requests
 
 - **Branch** off `main` for your change. Do not commit directly to `main`.
 - **Write clear commit messages**: a concise imperative subject line, then a body explaining the why if it is not obvious.
 - **Keep PRs focused.** One logical change per PR is far easier to review than a grab bag.
-- **Bump and document.** If your change is user-visible, bump the `Version` in the plugin header and `xrv_version`, and add a `## x.y.z` entry to [`CHANGELOG.md`](CHANGELOG.md) describing what changed.
+- **Bump and document.** If your change is user-visible, bump the `Version` in the plugin header and `xrvgal_version`, and add a `## x.y.z` entry to [`CHANGELOG.md`](CHANGELOG.md) describing what changed.
 - **Fill out the PR template.** It exists so reviewers can see at a glance that the facade still holds, output is escaped, and the change was tested.
 
 Reviews focus first on the privacy guarantee and security posture, then on correctness, then on whether the change keeps the single-file, no-build, dependency-free shape of the plugin.
