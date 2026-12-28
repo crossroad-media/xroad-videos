@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Report it through the [Crossroad Media contact form](https://crossroad.us/contact-us/?utm_source=github&utm_medium=repo&utm_campaign=xroad-videos) or open a private
+Report it through the [Crossroad Media contact form](https://crossroad.us/contact/?utm_source=github&utm_medium=repo&utm_campaign=xroad-videos) or open a private
 GitHub security advisory. Please do not file public issues for vulnerabilities.
 We aim to acknowledge within 3 business days.
 
@@ -29,5 +29,5 @@ The latest released version receives security fixes. Run current.
 - **Restrict the YouTube Data API key** in Google Cloud: limit it to the *YouTube
   Data API v3* and lock it to your site's HTTP referrer, so a leaked key is inert
   elsewhere.
-- Keep the plugin updated — the code is public, so staying current is the
+- Keep the plugin updated: the code is public, so staying current is the
   discipline that matters.

@@ -1,4 +1,4 @@
-# Crossroad Videos — Import Specification
+# XRV Video Gallery: import guide
 
 The built-in importer (**Videos → Import** in wp-admin) turns a list of YouTube
 videos into curated `xroad_video` posts — title, duration, upload date,

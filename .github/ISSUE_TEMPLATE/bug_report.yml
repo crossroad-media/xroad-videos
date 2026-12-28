@@ -1,5 +1,5 @@
 name: Bug report
-description: Something in Crossroad Videos is not working as documented.
+description: Something in XRV Video Gallery is not working as documented.
 title: "[Bug]: "
 labels: ["bug", "triage"]
 body:
@@ -54,6 +54,7 @@ body:
         - Wistia
         - Loom
         - Dailymotion
+        - TikTok
         - Self-hosted MP4 / WebM
         - Mixed sources in one gallery
         - Not provider-specific
@@ -66,6 +67,7 @@ body:
       description: Videos to Settings, or the consent_notice attribute.
       options:
         - Global (geo)
+        - Follow the cookie banner (cmp)
         - Strict GDPR (strict)
         - No consent integration (off)
         - Not sure
