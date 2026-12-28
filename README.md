@@ -1,6 +1,6 @@
 # XRV Video Gallery for WordPress
 
-XRV is a free WordPress video gallery plugin by [Crossroad Media](https://crossroad.us). It shows videos from **YouTube, Vimeo, Wistia, Loom, Dailymotion, TikTok and your own MP4 or WebM files** in one gallery. With the default settings, nothing loads from the video host until a visitor presses play.
+XRV is a free WordPress video gallery plugin by [Crossroad Media](https://crossroad.us). It shows videos from **YouTube, Vimeo, Wistia, Loom, TikTok and your own MP4 or WebM files** in one gallery. With the default settings, nothing loads from the video host until a visitor presses play.
 
 **[Download the latest release](https://github.com/crossroad-media/xroad-videos/releases/latest)** · [Changelog](CHANGELOG.md) · [Import guide](IMPORT.md) · [Get help](SUPPORT.md) · [Questions and ideas](mailto:xrv@crossroad.us)
 
@@ -63,11 +63,10 @@ Editors never pick a provider by hand: paste a URL and the host is detected auto
 | Vimeo | `vimeo.com/...` (including unlisted `vimeo.com/{id}/{hash}`) | title, poster, duration, description |
 | Wistia | a `wistia.com/medias/...` URL | title, poster, duration |
 | Loom | `loom.com/share/...` | title, poster, duration |
-| Dailymotion | `dailymotion.com/video/...` or `dai.ly/...` | title, poster |
 | TikTok | a `tiktok.com/@user/video/...` link (vertical, rendered 9:16) | title, poster |
 | Self-hosted file | a direct `.mp4` or `.webm` URL (pick **Self-hosted file**) | none; set the title and upload a poster yourself |
 
-Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `dnt=1` with no title or byline chrome); **self-hosted files** play in a native `<video>` element, so they make no third-party contact at any point. Galleries can mix sources freely in one grid. The bulk importer and channel sync are YouTube-only.
+Hosted videos load on click as the host's privacy-enhanced player (Vimeo uses `dnt=1` with no title or byline chrome); **self-hosted files** play in a native `<video>` element, so they make no third-party contact at any point. Galleries can mix sources freely in one grid. Dailymotion is no longer supported: since February 2026 it refuses players without a Player ID from a Dailymotion account, and XRV doesn't send one. The bulk importer and channel sync are YouTube-only.
 
 **Content and filtering**
 

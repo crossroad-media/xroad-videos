@@ -3,7 +3,7 @@
  * Plugin Name:       XRV Video Gallery
  * Plugin URI:        https://crossroad.us
  * Description:       Free video gallery for YouTube, Vimeo and your own files. With the default settings, nothing loads from the video host until a visitor presses play.
- * Version:           2.16.0
+ * Version:           2.17.0
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -52,7 +52,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRVGAL_VERSION' ) ) {
-	define( 'XRVGAL_VERSION', '2.16.0' );
+	define( 'XRVGAL_VERSION', '2.17.0' );
 }
 
 /* =================================================================================================
@@ -4388,13 +4388,16 @@ function xrvgal_render_meta_box( $post ) {
 		'tiktok'      => 'TikTok',
 		'file'        => 'Self-hosted file (MP4 / WebM)',
 	);
+	if ( 'dailymotion' !== $provider ) { // 2.17.0: Dailymotion now refuses players without a Player ID, so it is no longer offered
+		unset( $provider_opts['dailymotion'] );
+	}
 	echo '<p style="margin:0 0 4px"><label for="_xrvgal_provider" style="display:block;font-weight:600;margin-bottom:4px">Provider</label>'
 		. '<select id="_xrvgal_provider" name="_xrvgal_provider" class="widefat">';
 	foreach ( $provider_opts as $pv => $plabel ) {
 		echo '<option value="' . esc_attr( $pv ) . '"' . selected( $provider, $pv, false ) . '>' . esc_html( $plabel ) . '</option>';
 	}
 	echo '</select></p>';
-	echo '<p style="margin:0 0 14px;color:#666;font-size:12px">Leave this on <strong>Auto-detect</strong> and just paste the video URL below. Supported hosts: YouTube, Vimeo, Wistia, Loom, Dailymotion, TikTok. For a <strong>self-hosted file</strong>, choose that option and paste a direct MP4 or WebM URL, then upload a poster image below.</p>';
+	echo '<p style="margin:0 0 14px;color:#666;font-size:12px">Leave this on <strong>Auto-detect</strong> and just paste the video URL below. Supported hosts: YouTube, Vimeo, Wistia, Loom, TikTok. Dailymotion links no longer play, because Dailymotion refuses players without a Player ID from a Dailymotion account. For a <strong>self-hosted file</strong>, choose that option and paste a direct MP4 or WebM URL, then upload a poster image below.</p>';
 
 	$row( 'Video URL (paste the watch link; the ID is extracted automatically)', '_xrvgal_source_url', $src_url, 'e.g. https://www.youtube.com/watch?v=dQw4w9WgXcQ', 'url' );
 

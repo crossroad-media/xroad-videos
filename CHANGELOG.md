@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 2.17.0
 
 Preparation for the WordPress.org plugin directory. Galleries and video pages come out the same as in 2.16.0.
 
@@ -14,6 +14,7 @@ Preparation for the WordPress.org plugin directory. Galleries and video pages co
 - **WP-CLI run logs move to `wp-content/uploads/xrv-video-gallery/runs/`.** A log written by 2.16.0 or earlier can't be rolled back with the new plugin.
 - **Deleting the plugin with "delete data" switched on now removes everything**: categories and collections used to be left behind.
 - **The plugin now needs WordPress 6.4 or later.** Added the WordPress.org `readme.txt` and listing images.
+- **Dailymotion is no longer offered as a source.** Since February 2026 Dailymotion refuses players that don't carry a Player ID from a Dailymotion account, so its videos can't play in XRV. Videos already added keep their cards and pages.
 - **Questions and ideas now go to xrv@crossroad.us**, in the support guide, both readmes and the issue menu.
 
 ## 2.16.0
