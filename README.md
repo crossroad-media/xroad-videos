@@ -2,7 +2,7 @@
 
 XRV is a free WordPress video gallery plugin by [Crossroad Media](https://crossroad.us). It shows videos from **YouTube, Vimeo, Wistia, Loom, TikTok and your own MP4 or WebM files** in one gallery. With the default settings, nothing loads from the video host until a visitor presses play.
 
-**[Download the latest release](https://github.com/crossroad-media/xroad-videos/releases/latest)** · [Changelog](CHANGELOG.md) · [Import guide](IMPORT.md) · [Get help](SUPPORT.md) · [Questions and ideas](mailto:xrv@crossroad.us)
+**[Download the latest release](https://github.com/crossroad-media/xroad-videos/releases/latest)** · [Changelog](CHANGELOG.md) · [Import guide](https://github.com/crossroad-media/xroad-videos/blob/main/IMPORT.md) · [Get help](https://github.com/crossroad-media/xroad-videos/blob/main/SUPPORT.md) · [Questions and ideas](mailto:xrv@crossroad.us)
 
 Needs PHP 7.4 or later. No page builder, jQuery, build step or YouTube API key required.
 
@@ -30,7 +30,7 @@ XRV starts every video as an image stored on your own site with a play button on
 - **Local thumbnails.** Posters are saved to your media library, so showing a gallery never calls the host's image servers.
 - **Collections and taxonomies.** Group videos by series, audience and topic, or save an ordered collection.
 - **A block and a shortcode**, with site-wide defaults in XRV Video → Settings that either one can override.
-- **WP-CLI commands** (`wp xrv`) for large moves from another video plugin: dry runs, logs, rollback, and handing over video addresses without changing URLs. See [IMPORT.md](IMPORT.md#8-wp-cli).
+- **WP-CLI commands** (`wp xrv`) for large moves from another video plugin: dry runs, logs, rollback, and handing over video addresses without changing URLs. See [IMPORT.md](https://github.com/crossroad-media/xroad-videos/blob/main/IMPORT.md#8-wp-cli).
 
 Chapter lists, watch tracking beyond the play event, the call to action and the video sitemap are off until you turn them on.
 

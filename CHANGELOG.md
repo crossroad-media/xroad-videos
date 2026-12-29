@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.17.1
+
+A clean result in WordPress's Plugin Check, for the WordPress.org submission. Galleries and video pages come out the same as in 2.17.0.
+
+- **Only administrators can save the YouTube API key.** An editor who typed a key into the Import screen used to replace the site's saved key. Now an editor's key is used for that preview only, and the Import screen no longer shows editors the saved one.
+- **Form values go through WordPress's own cleaning functions** in the video and collection editors, the importer and the watch-page switch.
+- **Redirects to a video's dedicated address use WordPress's safe redirect**, with only that address's host allowed. A dedicated address that isn't a working web address (a typo such as `http:///page`, or `ftp://`) is now ignored instead of sending visitors to an error.
+- **Deleting the plugin with "delete data" switched on now removes videos in the trash too.**
+- **Fewer direct database queries.** The ones that stay (the write lock, duplicate checks and WP-CLI migration tools) each say why in the code.
+- **The import guide, support guide and code of conduct are on GitHub only**, not in the plugin package.
+
 ## 2.17.0
 
 Preparation for the WordPress.org plugin directory. Galleries and video pages come out the same as in 2.16.0.
@@ -172,7 +183,7 @@ Front-end, admin and WP-CLI. Built for moving a library off a YouTube feed plugi
 - **Auto-sync "Only videos published since"** date.
 - **Styling tokens**: `--xrv-title-size`, `--xrv-title-weight`, `--xrv-title-color`, `--xrv-date-color`, `--xrv-radius`, `--xrv-button-weight` (600, as before), `--xrv-loadmore-bg`, `--xrv-loadmore-color`, `--xrv-loadmore-radius`, `--xrv-loadmore-hover-bg`.
 - **`xrv_inline_script_attrs`** filter and stable `xrv-css` / `xrv-js` ids, so a "delay JS" optimizer can be told to leave the facade alone.
-- **WP-CLI**: `wp xrv import`, `collection set`, `export`, `apply` and `rollback`, with dry runs, JSON run logs, a shared write lock (also used by sync), crash-safe resume, and exact rollback. See [IMPORT.md](IMPORT.md#8-wp-cli).
+- **WP-CLI**: `wp xrv import`, `collection set`, `export`, `apply` and `rollback`, with dry runs, JSON run logs, a shared write lock (also used by sync), crash-safe resume, and exact rollback. See [IMPORT.md](https://github.com/crossroad-media/xroad-videos/blob/main/IMPORT.md#8-wp-cli).
 
 **Fixes**
 

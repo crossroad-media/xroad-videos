@@ -3,7 +3,7 @@
  * Plugin Name:       XRV Video Gallery
  * Plugin URI:        https://crossroad.us
  * Description:       Free video gallery for YouTube, Vimeo and your own files. With the default settings, nothing loads from the video host until a visitor presses play.
- * Version:           2.17.0
+ * Version:           2.17.1
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -52,7 +52,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRVGAL_VERSION' ) ) {
-	define( 'XRVGAL_VERSION', '2.17.0' );
+	define( 'XRVGAL_VERSION', '2.17.1' );
 }
 
 /* =================================================================================================
@@ -945,6 +945,7 @@ function xrvgal_attachment_is_exclusive( $att_id, $post_id ) {
 	if ( $att_id === (int) xrvgal_get_settings()['default_thumb_id'] ) { return false; }
 	if ( in_array( $att_id, array_map( 'intval', (array) get_option( 'xrvgal_adhoc_thumbs', array() ) ), true ) ) { return false; }
 	global $wpdb;
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- counts other users of this image just before it is deleted; it has to be current.
 	$others = (int) $wpdb->get_var( $wpdb->prepare(
 		"SELECT COUNT(*) FROM {$wpdb->postmeta} WHERE meta_key IN ('_thumbnail_id','_xrvgal_local_thumb_id','_xrvgal_mobile_thumb_id') AND meta_value = %s AND post_id <> %d",
 		(string) $att_id,
@@ -1425,13 +1426,13 @@ function xrvgal_render( $atts = array() ) {
 		'order'          => 'ASC',
 	);
 	if ( $tax_query ) {
-		$query_args['tax_query'] = $tax_query;
+		$query_args['tax_query'] = $tax_query; // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_tax_query -- the gallery filter by series, audience or topic.
 	}
 
 	// Shorts filter: only = just verticals; hide = exclude them; all = mix (default).
 	$shorts = in_array( $atts['shorts'], array( 'all', 'only', 'hide' ), true ) ? $atts['shorts'] : $s['shorts_default'];
-	if ( 'only' === $shorts )     { $query_args['meta_query'] = array( array( 'key' => '_xrvgal_short', 'compare' => 'EXISTS' ) ); }
-	elseif ( 'hide' === $shorts ) { $query_args['meta_query'] = array( array( 'key' => '_xrvgal_short', 'compare' => 'NOT EXISTS' ) ); }
+	if ( 'only' === $shorts )     { $query_args['meta_query'] = array( array( 'key' => '_xrvgal_short', 'compare' => 'EXISTS' ) ); } // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- the Shorts filter, an EXISTS check on one key.
+	elseif ( 'hide' === $shorts ) { $query_args['meta_query'] = array( array( 'key' => '_xrvgal_short', 'compare' => 'NOT EXISTS' ) ); } // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_query -- the Shorts filter, a NOT EXISTS check on one key.
 
 	// 2.9.0: an explicit ordered id list (a hand-picked collection, or `[xroad-videos ids="12,7,30"]`) is the
 	// exact set AND its curated order. It takes precedence over taxonomy and Shorts filtering.
@@ -3545,12 +3546,25 @@ function xrvgal_redirect_status( $status, $fallback ) {
 
 /* 2.11.0: send an XRV redirect. Temporary codes (302 / 307) also send no-cache headers so neither browsers
  * nor page caches keep them; X-Redirect-By names XRV (wp_redirect's third argument, WP 5.1+; older WP
- * ignores the extra argument). Returns false when wp_redirect() refused (empty or filtered-out target). */
+ * ignores the extra argument). Returns false when the target was refused (empty, malformed or filtered out).
+ * 2.17.1: goes through wp_safe_redirect(), with this one target's host allowed for this one call. */
 function xrvgal_send_redirect( $url, $status ) {
+	$url   = wp_sanitize_redirect( (string) $url );
+	$allow = function ( $hosts ) use ( $url ) {
+		$host = wp_parse_url( $url, PHP_URL_HOST );
+		return $host ? array_merge( (array) $hosts, array( $host ) ) : $hosts;
+	};
+	add_filter( 'allowed_redirect_hosts', $allow );
+	if ( '' === $url || '' === wp_validate_redirect( $url, '' ) ) { // otherwise wp_safe_redirect() would send the visitor to wp-admin
+		remove_filter( 'allowed_redirect_hosts', $allow );
+		return false;
+	}
 	if ( 302 === $status || 307 === $status ) {
 		nocache_headers();
 	}
-	return (bool) wp_redirect( $url, $status, 'XRV' );
+	$sent = (bool) wp_safe_redirect( $url, $status, 'XRV' );
+	remove_filter( 'allowed_redirect_hosts', $allow );
+	return $sent;
 }
 
 /* 2.11.0: the address of the current request, for comparison only (never output or redirected to). */
@@ -3759,7 +3773,7 @@ function xrvgal_fallback_query_vars( $wp ) {
 		}
 	}
 	$out = array();
-	// phpcs:disable WordPress.Security.NonceVerification -- mirrors core's own query-var parsing; read-only.
+	// phpcs:disable WordPress.Security.NonceVerification, WordPress.Security.ValidatedSanitizedInput -- mirrors WP::parse_request(), which takes these raw too; read-only, and WP_Query escapes them.
 	foreach ( (array) $wp->public_query_vars as $var ) {
 		if ( isset( $wp->extra_query_vars[ $var ] ) ) {
 			$out[ $var ] = $wp->extra_query_vars[ $var ];
@@ -4337,7 +4351,7 @@ function xrvgal_c_save_meta( $post_id, $post ) {
 	if ( ! current_user_can( 'edit_post', $post_id ) ) {
 		return;
 	}
-	$ids_raw = isset( $_POST['_xrvgal_c_video_ids'] ) ? (string) wp_unslash( $_POST['_xrvgal_c_video_ids'] ) : '';
+	$ids_raw = isset( $_POST['_xrvgal_c_video_ids'] ) ? sanitize_text_field( wp_unslash( $_POST['_xrvgal_c_video_ids'] ) ) : '';
 	$ids     = array_values( array_unique( array_filter( array_map( 'intval', preg_split( '/[\s,]+/', $ids_raw ) ) ) ) );
 	update_post_meta( $post_id, '_xrvgal_c_video_ids', implode( ',', $ids ) );
 
@@ -4530,7 +4544,7 @@ function xrvgal_render_meta_box( $post ) {
 
 add_action( 'save_post_xroad_video', 'xrvgal_save_meta', 10, 2 );
 function xrvgal_save_meta( $post_id, $post ) {
-	if ( ! isset( $_POST['xrvgal_meta_nonce'] ) || ! wp_verify_nonce( $_POST['xrvgal_meta_nonce'], 'xrvgal_save_meta' ) ) {
+	if ( ! isset( $_POST['xrvgal_meta_nonce'] ) || ! wp_verify_nonce( sanitize_text_field( wp_unslash( $_POST['xrvgal_meta_nonce'] ) ), 'xrvgal_save_meta' ) ) {
 		return;
 	}
 	if ( defined( 'DOING_AUTOSAVE' ) && DOING_AUTOSAVE ) {
@@ -4554,6 +4568,7 @@ function xrvgal_save_meta( $post_id, $post ) {
 		if ( '' !== $slug && $slug !== $post->post_name ) {
 			$slug = wp_unique_post_slug( $slug, $post_id, $post->post_status, $post->post_type, $post->post_parent );
 			global $wpdb;
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery -- slug-only write, so save_post does not run again; the post cache is cleared on the next line.
 			$wpdb->update( $wpdb->posts, array( 'post_name' => $slug ), array( 'ID' => $post_id ) );
 			clean_post_cache( $post_id );
 		}
@@ -4574,16 +4589,19 @@ function xrvgal_save_meta( $post_id, $post ) {
 
 	// Description + manual metadata. Percent-preserving: "50%" and "%20" in a URL survive the save (2.11.0).
 	if ( isset( $_POST['_xrvgal_description'] ) ) {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- xrvgal_sanitize_multiline() runs sanitize_textarea_field() and keeps percent signs.
 		update_post_meta( $post_id, '_xrvgal_description', xrvgal_sanitize_multiline( wp_unslash( $_POST['_xrvgal_description'] ) ) );
 	}
 	if ( isset( $_POST['_xrvgal_speakers'] ) ) {
-		$speakers = xrvgal_clean_speakers( wp_unslash( $_POST['_xrvgal_speakers'] ) );
+		$speakers = xrvgal_clean_speakers( sanitize_text_field( wp_unslash( $_POST['_xrvgal_speakers'] ) ) );
 		if ( '' === $speakers ) { delete_post_meta( $post_id, '_xrvgal_speakers' ); } else { update_post_meta( $post_id, '_xrvgal_speakers', $speakers ); }
 	}
 	if ( isset( $_POST['_xrvgal_transcript'] ) ) {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- xrvgal_sanitize_multiline() runs sanitize_textarea_field() and keeps percent signs.
 		update_post_meta( $post_id, '_xrvgal_transcript', xrvgal_sanitize_multiline( wp_unslash( $_POST['_xrvgal_transcript'] ) ) );
 	}
 	if ( isset( $_POST['_xrvgal_chapters'] ) ) {
+		// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- xrvgal_sanitize_multiline() runs sanitize_textarea_field() and keeps percent signs.
 		update_post_meta( $post_id, '_xrvgal_chapters', xrvgal_sanitize_multiline( wp_unslash( $_POST['_xrvgal_chapters'] ) ) );
 	}
 	$dur    = isset( $_POST['_xrvgal_duration_iso'] ) ? sanitize_text_field( wp_unslash( $_POST['_xrvgal_duration_iso'] ) ) : '';
@@ -4647,7 +4665,7 @@ function xrvgal_save_meta( $post_id, $post ) {
 	// hardening that keeps the rendered grid pointing at /wp-content/uploads/ and fires ZERO requests to
 	// i.ytimg.com before a click.
 	$is_custom    = isset( $_POST['_xrvgal_thumb_custom'] ) && '1' === $_POST['_xrvgal_thumb_custom'];
-	$posted_thumb = isset( $_POST['_xrvgal_local_thumb_id'] ) ? max( 0, (int) wp_unslash( $_POST['_xrvgal_local_thumb_id'] ) ) : null;
+	$posted_thumb = isset( $_POST['_xrvgal_local_thumb_id'] ) ? max( 0, (int) sanitize_text_field( wp_unslash( $_POST['_xrvgal_local_thumb_id'] ) ) ) : null;
 
 	if ( $is_custom && $posted_thumb ) {
 		update_post_meta( $post_id, '_xrvgal_local_thumb_id', $posted_thumb );
@@ -4678,7 +4696,7 @@ function xrvgal_save_meta( $post_id, $post ) {
 	}
 
 	// Optional separate mobile poster (manual only; never auto-fetched). Stored when set, cleared when removed.
-	$mobile_thumb = isset( $_POST['_xrvgal_mobile_thumb_id'] ) ? max( 0, (int) wp_unslash( $_POST['_xrvgal_mobile_thumb_id'] ) ) : 0;
+	$mobile_thumb = isset( $_POST['_xrvgal_mobile_thumb_id'] ) ? max( 0, (int) sanitize_text_field( wp_unslash( $_POST['_xrvgal_mobile_thumb_id'] ) ) ) : 0;
 	if ( $mobile_thumb > 0 ) {
 		update_post_meta( $post_id, '_xrvgal_mobile_thumb_id', $mobile_thumb );
 	} else {
@@ -5138,6 +5156,7 @@ function xrvgal_register_settings_page() {
  * so a killed SSH session never wedges sync or the next run. Read straight from the database (never the
  * object cache) so a persistent cache cannot hide a live lock.
  * ------------------------------------------------------------------------------------------------- */
+// phpcs:disable WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- a lock only works when it is read from and written to the database itself: INSERT IGNORE is atomic and a cached copy could let two writers in.
 function xrvgal_lock_read() {
 	global $wpdb;
 	$raw = $wpdb->get_var( $wpdb->prepare( "SELECT option_value FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", 'xrvgal_lock' ) );
@@ -5198,6 +5217,26 @@ function xrvgal_lock_release( $owner ) {
 	}
 	$wpdb->delete( $wpdb->options, array( 'option_name' => 'xrvgal_lock' ) );
 	return true;
+}
+// phpcs:enable
+
+/** 2.17.1: every platform video ID already in the library, as array( id => index ), in any status, trash included. */
+function xrvgal_library_video_ids() {
+	global $wpdb;
+	// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- one column in one query, read fresh so a sync or import never adds a video twice; the post API would load every transcript to answer this.
+	return array_flip( (array) $wpdb->get_col( "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_xrvgal_video_id'" ) );
+}
+
+/** 2.17.1: the highest Order number of any video, in any status (0 when there are none). */
+function xrvgal_max_menu_order() {
+	$top = get_posts( array(
+		'post_type'   => 'xroad_video',
+		'post_status' => array_values( get_post_stati() ),
+		'numberposts' => 1,
+		'orderby'     => 'menu_order',
+		'order'       => 'DESC',
+	) );
+	return $top ? (int) $top[0]->menu_order : 0;
 }
 
 /* Public entry point (cron and "Sync now"). 2.11.0: a run takes the shared library write lock above under
@@ -5305,8 +5344,7 @@ function xrvgal_sync_perform( $owner = '' ) {
 	$res['checked'] = count( $ids );
 
 	// Which of these are not already in the library?
-	global $wpdb;
-	$existing = array_flip( (array) $wpdb->get_col( "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_xrvgal_video_id'" ) );
+	$existing = xrvgal_library_video_ids();
 	$new      = array();
 	foreach ( $ids as $id ) { if ( ! isset( $existing[ $id ] ) ) { $new[] = $id; } }
 
@@ -5324,7 +5362,7 @@ function xrvgal_sync_perform( $owner = '' ) {
 		$status    = 'draft' === strtolower( trim( (string) $s['sync_status'] ) ) ? 'draft' : 'publish';
 		$since     = ( is_string( $s['sync_since'] ) && preg_match( '/^\d{4}-\d{2}-\d{2}$/', $s['sync_since'] ) ) ? xrvgal_normalize_ymd( $s['sync_since'] ) : '';
 		$missing   = array();
-		$max_order = (int) $wpdb->get_var( "SELECT MAX(menu_order) FROM {$wpdb->posts} WHERE post_type = 'xroad_video'" );
+		$max_order = xrvgal_max_menu_order();
 
 		foreach ( $new as $i => $id ) {
 			$mv  = isset( $meta[ $id ] ) ? $meta[ $id ] : null;
@@ -6207,9 +6245,11 @@ function xrvgal_render_settings_page() {
 
 		<?php
 		// On-demand sync (separate form: it performs an action, not a settings save).
+		// phpcs:disable WordPress.Security.NonceVerification.Recommended -- picks which notice to show after a redirect; changes nothing.
 		if ( isset( $_GET['xrvgal_synced'] ) && 'busy' === sanitize_key( wp_unslash( $_GET['xrvgal_synced'] ) ) ) {
 			echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'Another sync or WP-CLI run is changing the library right now, so nothing was synced. Try again in a few minutes.', 'xrv-video-gallery' ) . '</p></div>';
 		} elseif ( isset( $_GET['xrvgal_synced'] ) ) {
+			// phpcs:enable
 			$last = get_option( 'xrvgal_sync_last', array() );
 			if ( ! empty( $last['ok'] ) ) {
 				$msg = sprintf( 'Sync complete: checked %d, added %d new video%s.', (int) $last['checked'], (int) $last['added'], 1 === (int) $last['added'] ? '' : 's' );
@@ -6243,7 +6283,7 @@ function xrvgal_render_settings_page() {
 		// Help / FAQ — the same bold-carat accordion used throughout, gathered as a quick-reference card.
 		xrvgal_faq_card( 'xrv-sec-faq', 'Questions & answers', array(
 			'Which consent mode should I choose?' =>
-				wp_kses_post( __( '<p><strong>Global</strong> fits almost everyone: EU / UK / EEA / Swiss visitors get a one-time opt-in prompt, everyone else plays in one click, and no visitor\'s browser contacts YouTube before they click play. (If you turn on <em>Warm-up on hover</em>, visitors who need no prompt open a cookie-free connection when they hover a video.) Pick <strong>Strict</strong> to prompt every visitor worldwide (the most cautious setting), or <strong>Facade only</strong> to drop the prompt entirely: still cookie-free until the click, just with no extra notice.</p>', 'xrv-video-gallery' ) ),
+				'<p>' . wp_kses_post( __( '<strong>Global</strong> fits almost everyone: EU / UK / EEA / Swiss visitors get a one-time opt-in prompt, everyone else plays in one click, and no visitor\'s browser contacts YouTube before they click play. (If you turn on <em>Warm-up on hover</em>, visitors who need no prompt open a cookie-free connection when they hover a video.) Pick <strong>Strict</strong> to prompt every visitor worldwide (the most cautious setting), or <strong>Facade only</strong> to drop the prompt entirely: still cookie-free until the click, just with no extra notice.', 'xrv-video-gallery' ) ) . '</p>',
 			'Do I need the YouTube Data API key?' =>
 				'<p>No, for everyday use. Pasting video links or uploading a list works with no key (you get the title and thumbnail). Without one, a channel or playlist gives its latest 15 videos with no durations, for import and for <strong>automatic sync</strong>. A free key pulls the <strong>whole channel or playlist</strong>, with durations.</p>',
 			'Will changing a video URL hurt my SEO?' =>
@@ -6462,10 +6502,12 @@ function xrvgal_ajax_import_preview() {
 	if ( ! current_user_can( 'edit_others_posts' ) ) { wp_send_json_error( array( 'msg' => 'You do not have permission to import.' ) ); }
 
 	$key = isset( $_POST['api_key'] ) ? sanitize_text_field( wp_unslash( $_POST['api_key'] ) ) : '';
-	if ( '' !== $key ) { update_option( 'xrvgal_yt_api_key', $key ); } else { $key = (string) get_option( 'xrvgal_yt_api_key', '' ); }
+	// 2.17.1: only someone who can open Settings may save the site's key. An editor's key is used for this preview only.
+	if ( '' !== $key ) { if ( current_user_can( 'manage_options' ) ) { update_option( 'xrvgal_yt_api_key', $key ); } } else { $key = (string) get_option( 'xrvgal_yt_api_key', '' ); }
 
-	$raw      = isset( $_POST['source'] ) ? wp_unslash( $_POST['source'] ) : '';
-	$raw_trim = ltrim( (string) $raw );
+	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- JSON or a list of links; cleaning the whole text would break both, so every field and link is cleaned on its own below.
+	$raw      = isset( $_POST['source'] ) && is_string( $_POST['source'] ) ? wp_unslash( $_POST['source'] ) : '';
+	$raw_trim = ltrim( $raw );
 	$ids = array(); $errors = array(); $json_meta = array();
 
 	if ( '' !== $raw_trim && '[' === $raw_trim[0] ) {
@@ -6479,10 +6521,10 @@ function xrvgal_ajax_import_preview() {
 			if ( '' === $rid ) { continue; }
 			$ids[] = $rid;
 			$json_meta[ $rid ] = array(
-				'title'      => isset( $rec['title'] ) ? (string) $rec['title'] : '',
-				'desc'       => isset( $rec['desc'] ) ? (string) $rec['desc'] : '',
-				'upload'     => isset( $rec['upload'] ) ? (string) $rec['upload'] : '',
-				'duration'   => isset( $rec['duration'] ) ? (string) $rec['duration'] : '',
+				'title'      => isset( $rec['title'] ) ? sanitize_text_field( $rec['title'] ) : '',
+				'desc'       => isset( $rec['desc'] ) ? xrvgal_sanitize_multiline( $rec['desc'] ) : '',
+				'upload'     => isset( $rec['upload'] ) ? sanitize_text_field( $rec['upload'] ) : '',
+				'duration'   => isset( $rec['duration'] ) ? sanitize_text_field( $rec['duration'] ) : '',
 				'series'     => xrvgal_import_term_list( isset( $rec['series'] ) ? $rec['series'] : '' ),
 				'audience'   => xrvgal_import_term_list( isset( $rec['audience'] ) ? $rec['audience'] : '' ),
 				'topic'      => xrvgal_import_term_list( isset( $rec['topic'] ) ? $rec['topic'] : '' ),
@@ -6532,8 +6574,7 @@ function xrvgal_ajax_import_preview() {
 	}
 	$rich = ( '' !== $key ) || ! empty( $json_meta );
 
-	global $wpdb;
-	$existing = array_flip( (array) $wpdb->get_col( "SELECT meta_value FROM {$wpdb->postmeta} WHERE meta_key = '_xrvgal_video_id'" ) );
+	$existing = xrvgal_library_video_ids();
 
 	$videos = array(); $new = 0;
 	foreach ( $ids as $id ) {
@@ -6572,18 +6613,19 @@ function xrvgal_ajax_import_run() {
 	if ( ! current_user_can( 'edit_others_posts' ) ) { wp_send_json_error( array( 'msg' => 'forbidden' ) ); }
 
 	$overwrite = isset( $_POST['overwrite'] ) && '1' === $_POST['overwrite'];
-	$items     = json_decode( isset( $_POST['items'] ) ? wp_unslash( $_POST['items'] ) : '[]', true );
+	// phpcs:ignore WordPress.Security.ValidatedSanitizedInput.InputNotSanitized -- JSON; every field is cleaned on its own below and in xrvgal_apply_youtube_meta().
+	$items     = json_decode( isset( $_POST['items'] ) && is_string( $_POST['items'] ) ? wp_unslash( $_POST['items'] ) : '[]', true );
 	if ( ! is_array( $items ) ) { wp_send_json_error( array( 'msg' => 'Bad payload.' ) ); }
 	$items = array_slice( $items, 0, 50 ); // hard server-side cap: 50 per run, bounding metadata/HEAD/thumbnail requests
 
-	global $wpdb;
-	$max_order = (int) $wpdb->get_var( "SELECT MAX(menu_order) FROM {$wpdb->posts} WHERE post_type = 'xroad_video'" );
+	$max_order = xrvgal_max_menu_order();
 
 	$results = array();
 	foreach ( $items as $v ) {
 		$id = isset( $v['id'] ) ? preg_replace( '/[^A-Za-z0-9_-]/', '', $v['id'] ) : '';
 		if ( '' === $id ) { $results[] = array( 'id' => '', 'status' => 'failed' ); continue; }
 
+		// phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key, WordPress.DB.SlowDBQuery.slow_db_query_meta_value -- the duplicate check before an import, limited to one result.
 		$ex = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'any', 'meta_key' => '_xrvgal_video_id', 'meta_value' => $id, 'fields' => 'ids', 'posts_per_page' => 1 ) );
 		if ( $ex && ! $overwrite ) { $results[] = array( 'id' => $id, 'status' => 'skipped' ); continue; }
 
@@ -6628,7 +6670,8 @@ function xrvgal_ajax_import_run() {
 /* ---- The Import admin screen ---- */
 function xrvgal_render_import_page() {
 	if ( ! current_user_can( 'edit_others_posts' ) ) { return; }
-	$key = (string) get_option( 'xrvgal_yt_api_key', '' );
+	$saved = (string) get_option( 'xrvgal_yt_api_key', '' );
+	$key   = current_user_can( 'manage_options' ) ? $saved : ''; // 2.17.1: editors use the saved key without seeing it
 	?>
 	<div class="wrap xrv-admin xrv-import">
 		<?php xrvgal_admin_header( 'Bulk add to your library', 'Import <b>Videos</b>', 'Paste video links (one per line) or upload a list. With an optional free <a href="https://developers.google.com/youtube/v3/getting-started" target="_blank" rel="noopener">YouTube Data API key</a> you can pull a whole <strong>channel</strong> or <strong>playlist</strong> with durations, dates, and descriptions for richer schema.' ); ?>
@@ -6641,7 +6684,7 @@ function xrvgal_render_import_page() {
 			<?php echo wp_kses( xrvgal_card_head( 'xrv-imp-add', 'upload', 'Add videos', 'Paste links, list a channel&rsquo;s playlists, or choose a file. Nothing is imported until you preview and confirm.' ), xrvgal_admin_tags() ); ?>
 			<table class="form-table" role="presentation"><tbody>
 			<tr><th scope="row"><label for="xrv-imp-key">YouTube Data API key</label><br><span style="font-weight:400;color:#787c82;font-size:12px">optional</span></th>
-				<td><input type="text" id="xrv-imp-key" class="regular-text" value="<?php echo esc_attr( $key ); ?>" placeholder="Leave blank to import by URL (title + thumbnail only)" autocomplete="off"></td></tr>
+				<td><input type="text" id="xrv-imp-key" class="regular-text" value="<?php echo esc_attr( $key ); ?>" placeholder="<?php echo esc_attr( '' !== $saved && '' === $key ? "Leave blank to use the site's saved key" : 'Leave blank to import by URL (title + thumbnail only)' ); ?>" autocomplete="off"></td></tr>
 <tr><th scope="row"><label for="xrv-imp-pl-ch">Pick a playlist</label><br><span style="font-weight:400;color:#787c82;font-size:12px">optional &middot; needs API key</span></th>
 				<td>
 					<input type="text" id="xrv-imp-pl-ch" class="regular-text" placeholder="Channel URL, @handle, or name">
@@ -6810,7 +6853,7 @@ add_action( 'admin_post_xrvgal_watch_all', 'xrvgal_handle_watch_all' );
 function xrvgal_handle_watch_all() {
 	if ( ! current_user_can( 'edit_others_posts' ) ) { wp_die( 'You do not have permission to do that.' ); }
 	check_admin_referer( 'xrvgal_watch_all' );
-	$val = ( isset( $_POST['state'] ) && '1' === (string) $_POST['state'] ) ? '1' : '0';
+	$val = ( isset( $_POST['state'] ) && '1' === sanitize_key( wp_unslash( $_POST['state'] ) ) ) ? '1' : '0';
 	$ids = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'any', 'posts_per_page' => -1, 'fields' => 'ids' ) );
 	foreach ( $ids as $id ) { update_post_meta( $id, '_xrvgal_watch_page', $val ); }
 	wp_safe_redirect( add_query_arg(
@@ -6852,8 +6895,9 @@ function xrvgal_bulk_notice() {
 		'xrvgal_watch_on'        => 'Turned the watch page on for',
 		'xrvgal_rebuild_posters' => 'Rebuilt local posters for',
 	);
-	$action = sanitize_key( wp_unslash( $_GET['xrvgal_bulk'] ) );
+	$action = sanitize_key( wp_unslash( $_GET['xrvgal_bulk'] ) ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- read-only display flag.
 	if ( ! isset( $labels[ $action ] ) ) { return; }
+	// phpcs:ignore WordPress.Security.NonceVerification.Recommended -- a number to display, cast to int.
 	$n = isset( $_GET['xrvgal_n'] ) ? max( 0, (int) $_GET['xrvgal_n'] ) : 0;
 	printf( '<div class="notice notice-success is-dismissible"><p><strong>XRV:</strong> %s %d video%s.</p></div>',
 		esc_html( $labels[ $action ] ), (int) $n, 1 === $n ? '' : 's' );
@@ -6923,7 +6967,7 @@ function xrvgal_uninstall_cleanup() {
 	$delete_thumbs = (bool) get_option( 'xrvgal_delete_thumbs_on_uninstall', false );
 
 	if ( $delete_data ) {
-		$posts = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => 'any', 'numberposts' => -1, 'fields' => 'ids' ) );
+		$posts = get_posts( array( 'post_type' => 'xroad_video', 'post_status' => array_values( get_post_stati() ), 'numberposts' => -1, 'fields' => 'ids' ) ); // 2.17.1: every status, so videos in the trash go too
 		foreach ( $posts as $pid ) {
 			if ( $delete_thumbs ) {
 				// Only the video's own poster: a shared image, or one parented elsewhere (a reused featured
@@ -7114,6 +7158,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	 */
 	function xrvgal_cli_find_videos( $provider, $id ) {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI only; a migration has to see the database as it is now, not a cached copy.
 		$rows = $wpdb->get_results( $wpdb->prepare(
 			"SELECT p.ID, m.meta_value AS vid, pr.meta_value AS prov FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_xrvgal_video_id' LEFT JOIN {$wpdb->postmeta} pr ON pr.post_id = p.ID AND pr.meta_key = '_xrvgal_provider' WHERE p.post_type = 'xroad_video' AND m.meta_value = %s ORDER BY p.ID ASC",
 			(string) $id
@@ -7690,6 +7735,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/** The xroad_video (other than $exclude) that already owns $slug, in any status (a trashed post keeps "slug__trashed"). */
 	function xrvgal_cli_slug_owner( $slug, $exclude = 0 ) {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI only; a migration has to see the database as it is now, not a cached copy.
 		return (int) $wpdb->get_var( $wpdb->prepare(
 			"SELECT ID FROM {$wpdb->posts} WHERE post_type = 'xroad_video' AND post_name IN (%s, %s) AND ID <> %d ORDER BY ID ASC LIMIT 1",
 			$slug,
@@ -7709,6 +7755,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		}
 		$types = array_diff( get_post_types( array( 'public' => true ) ), array( 'xroad_video', 'attachment' ) );
 		if ( $types ) {
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI only; a migration has to see the database as it is now, not a cached copy.
 			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type FROM {$wpdb->posts} WHERE post_name = %s AND post_status = 'publish' ORDER BY ID ASC LIMIT 5", $slug ) );
 			foreach ( (array) $rows as $r ) {
 				if ( in_array( $r->post_type, $types, true ) && (int) $r->ID !== $hit ) {
@@ -7829,9 +7876,8 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 		if ( isset( $v['menu_order'] ) ) {
 			$d['post.menu_order'] = $v['menu_order'];
 		} elseif ( ! $pid ) {
-			global $wpdb;
 			static $dry_extra = 0;
-			$d['post.menu_order'] = (int) $wpdb->get_var( "SELECT MAX(menu_order) FROM {$wpdb->posts} WHERE post_type = 'xroad_video'" ) + 1 + ( $ctx['dry_run'] ? $dry_extra++ : 0 );
+			$d['post.menu_order'] = xrvgal_max_menu_order() + 1 + ( $ctx['dry_run'] ? $dry_extra++ : 0 );
 		}
 		if ( ! $pid || isset( $v['is_short'] ) ) {
 			$short = ! empty( $v['is_short'] );
@@ -8256,6 +8302,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 			if ( ! $t || is_wp_error( $t ) ) {
 				continue;
 			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI only; a migration has to see the database as it is now, not a cached copy.
 			$used = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM {$wpdb->term_relationships} WHERE term_taxonomy_id = %d", $t->term_taxonomy_id ) );
 			if ( 0 === $used ) {
 				if ( ! $dry ) {
@@ -8314,6 +8361,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/** The xrvgal_collection with exactly this post_name (any status but trash), lowest ID first, or 0. */
 	function xrvgal_cli_collection_id( $slug ) {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI only; a migration has to see the database as it is now, not a cached copy.
 		return (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'xrvgal_collection' AND post_name = %s AND post_status <> 'trash' ORDER BY ID ASC LIMIT 1", (string) $slug ) );
 	}
 
@@ -8463,6 +8511,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 	/** An option exactly as stored (read from the database, not through filters): exists, value, autoload. */
 	function xrvgal_cli_option_raw( $name ) {
 		global $wpdb;
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI only; a rollback needs the stored value and autoload flag, unfiltered and uncached.
 		$row = $wpdb->get_row( $wpdb->prepare( "SELECT option_value, autoload FROM {$wpdb->options} WHERE option_name = %s LIMIT 1", $name ) );
 		if ( ! $row ) {
 			return array( 'exists' => false, 'value' => null, 'autoload' => '' );
@@ -8758,6 +8807,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				$shadow++;
 				$lines[] = sprintf( '  SHADOW: /%s/ resolves to %s %d today', $path, get_post_type( $hit ), $hit );
 			}
+			// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI only; a migration has to see the database as it is now, not a cached copy.
 			$rows = $wpdb->get_results( $wpdb->prepare( "SELECT ID, post_type FROM {$wpdb->posts} WHERE post_name = %s AND post_status = 'publish' AND post_type NOT IN ('attachment','revision','nav_menu_item','xroad_video','xrvgal_collection') ORDER BY ID ASC LIMIT 10", $base ) );
 			foreach ( (array) $rows as $r ) {
 				$lines[] = sprintf( '  note: published %s %d uses the slug "%s" (%s)', $r->post_type, $r->ID, $base, get_permalink( (int) $r->ID ) );
@@ -8788,6 +8838,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				}
 			}
 		}
+		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery, WordPress.DB.DirectDatabaseQuery.NoCaching -- WP-CLI only; a migration has to see the database as it is now, not a cached copy.
 		$rows   = $wpdb->get_results( "SELECT p.ID, p.post_name, m.meta_value AS url FROM {$wpdb->posts} p INNER JOIN {$wpdb->postmeta} m ON m.post_id = p.ID AND m.meta_key = '_xrvgal_dedicated_url' WHERE p.post_type = 'xroad_video' AND p.post_status NOT IN ('trash','auto-draft') AND m.meta_value <> '' ORDER BY p.menu_order ASC, p.ID ASC" );
 		$differ = array();
 		$equal  = array();
@@ -9027,7 +9078,13 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 				'videos'  => $refs,
 			);
 		}
-		$ids = $wpdb->get_col( "SELECT ID FROM {$wpdb->posts} WHERE post_type = 'xroad_video' AND post_status NOT IN ('trash','auto-draft','inherit') ORDER BY menu_order ASC, ID ASC" );
+		$ids = get_posts( array(
+			'post_type'   => 'xroad_video',
+			'post_status' => array_values( array_diff( get_post_stati(), array( 'trash', 'auto-draft', 'inherit' ) ) ),
+			'numberposts' => -1,
+			'fields'      => 'ids',
+			'orderby'     => array( 'menu_order' => 'ASC', 'ID' => 'ASC' ),
+		) );
 		foreach ( (array) $ids as $pid ) {
 			$pid = (int) $pid;
 			$ref = xrvgal_cli_video_ref( $pid );
@@ -9520,7 +9577,7 @@ if ( defined( 'WP_CLI' ) && WP_CLI ) {
 					'post_status' => array( 'publish', 'draft', 'pending', 'private', 'future' ),
 					'numberposts' => -1,
 					'fields'      => 'ids',
-					'meta_key'    => ( 'xrv' === $to ) ? '_xrvgal_dedicated_url' : '_xrvgal_handover_from',
+					'meta_key'    => ( 'xrv' === $to ) ? '_xrvgal_dedicated_url' : '_xrvgal_handover_from', // phpcs:ignore WordPress.DB.SlowDBQuery.slow_db_query_meta_key -- WP-CLI only.
 					'orderby'     => 'ID',
 					'order'       => 'ASC',
 				) );
