@@ -1,9 +1,9 @@
 <?php
 /**
  * Plugin Name:       XRV Video Gallery
- * Plugin URI:        https://crossroad.us
+ * Plugin URI:        https://github.com/crossroad-media/xroad-videos
  * Description:       Free video gallery for YouTube, Vimeo and your own files. With the default settings, nothing loads from the video host until a visitor presses play.
- * Version:           2.17.1
+ * Version:           2.17.2
  * Author:            Crossroad Media
  * Author URI:        https://crossroad.us
  * License:           GPL-2.0-or-later
@@ -52,7 +52,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 // Single source of truth for the version (header above stays literal for WordPress to read).
 if ( ! defined( 'XRVGAL_VERSION' ) ) {
-	define( 'XRVGAL_VERSION', '2.17.1' );
+	define( 'XRVGAL_VERSION', '2.17.2' );
 }
 
 /* =================================================================================================

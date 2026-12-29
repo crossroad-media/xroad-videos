@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.17.2
+
+The plugin's own link now goes to its GitHub page. It used to be the same as the author link, and WordPress.org's upload form doesn't accept that. Nothing else changes from 2.17.1.
+
 ## 2.17.1
 
 A clean result in WordPress's Plugin Check, for the WordPress.org submission. Galleries and video pages come out the same as in 2.17.0.
