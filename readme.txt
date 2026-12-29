@@ -4,7 +4,7 @@ Tags: video gallery, youtube, vimeo, video player, privacy
 Requires at least: 6.4
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.17.0
+Stable tag: 2.17.1
 License: GPL-2.0-or-later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -103,5 +103,5 @@ No. Every feature is included. Crossroad Media offers setup and video SEO work s
 
 == Changelog ==
 
-= 2.17.0 =
+= 2.17.1 =
 * First release on WordPress.org.
